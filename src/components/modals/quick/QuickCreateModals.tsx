@@ -1,14 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { Capacitor } from "@capacitor/core";
-import { Contacts } from "@capacitor-community/contacts";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronUp, Contact, Edit3, PackagePlus, Plus, Trash2, UserPlus } from "lucide-react";
 import { useApp } from "../../AppProvider";
 import { Badge, Btn, ErrorList, Field, Modal, inputCls } from "../../ui/ui";
 import { CURRENCIES, CUR_CODES, localISODate, round2, type CurCode } from "@/lib/format";
-import { loadCategoryCatalog, loadUnitCatalog, saveItemMeta, type AltUnit } from "@/lib/items-pos-store";
+import { loadUnitCatalog, saveItemMeta, type AltUnit } from "@/lib/items-pos-store";
 import { savePartyExtra, savePendingPreAction } from "@/lib/quick-forms-store";
 import { QuickUnitModal } from "@/components/inventory/QuickUnitModal";
 
@@ -44,23 +42,22 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
   const [errors, setErrors] = useState<string[]>([]);
 
   const importContact = async () => {
-    if (!Capacitor.isNativePlatform()) {
-      toast("info", "استيراد جهات الاتصال متاح في تطبيق الهاتف المثبت", "يمكنك كتابة الاسم والرقم مباشرة في نسخة الويب.");
+    const nav = typeof navigator !== "undefined" ? (navigator as unknown as {
+      contacts?: { select: (props: string[], opts?: { multiple?: boolean }) => Promise<Array<{ name?: string[]; tel?: string[] }>> };
+    }) : undefined;
+    if (!nav?.contacts?.select) {
+      toast("info", "استيراد جهات الاتصال يعمل في نسخة الأندرويد / Chrome للهاتف", "يمكنك كتابة الاسم والرقم مباشرة هنا.");
       return;
     }
     try {
-      const { contact } = await Contacts.pickContact({
-        projection: { name: true, phones: true },
-      });
-      const displayName = contact.name?.display?.trim()
-        || [contact.name?.given, contact.name?.middle, contact.name?.family].filter(Boolean).join(" ").trim();
-      const phoneNumber = contact.phones?.find((entry) => entry.number?.trim())?.number?.trim();
-      if (displayName) setName(displayName);
-      if (phoneNumber) setPhone(phoneNumber);
-      if (displayName || phoneNumber) toast("success", "تم استيراد جهة الاتصال");
-      else toast("info", "جهة الاتصال لا تحتوي على اسم أو رقم هاتف.");
+      const picked = await nav.contacts.select(["name", "tel"], { multiple: false });
+      if (picked[0]) {
+        if (picked[0].name?.[0]) setName(picked[0].name[0]);
+        if (picked[0].tel?.[0]) setPhone(picked[0].tel[0]);
+        toast("success", "تم استيراد جهة الاتصال");
+      }
     } catch {
-      toast("warn", "تم إلغاء اختيار جهة الاتصال أو تعذر الوصول إليها");
+      toast("warn", "تم إلغاء اختيار جهة الاتصال");
     }
   };
 
@@ -189,7 +186,7 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
           <div className="flex gap-1.5">
             <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder={`اسم ${KIND_LABELS[kind]}…`} className={inputCls} />
             <button type="button" onClick={() => void importContact()} title="استيراد من جهات الاتصال" aria-label="استيراد من جهات الاتصال"
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2">
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-navy-50">
               <Contact size={16} />
             </button>
           </div>
@@ -210,19 +207,19 @@ export function QuickAccountModal({ defaultKind = "customer" }: { defaultKind?: 
           </Field>
         )}
 
-        <div className="rounded-lg border border-warn-border bg-warn-soft p-3">
-          <div className="mb-2 text-xs font-extrabold text-warn">الرصيد الافتتاحي (اختياري)</div>
+        <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+          <div className="mb-2 text-xs font-extrabold text-amber-900">الرصيد الافتتاحي (اختياري)</div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_120px_auto]">
             <input type="number" min={0} step="any" value={openingAmount} onChange={(e) => setOpeningAmount(e.target.value)} placeholder="0.00" className={`${inputCls} num`} />
             <select value={openingCur} onChange={(e) => setOpeningCur(e.target.value as CurCode)} className={inputCls}>
               {CUR_CODES.map((c) => <option key={c} value={c}>{CURRENCIES[c].name}</option>)}
             </select>
             <div className="grid grid-cols-2 gap-1">
-              <button type="button" onClick={() => setOpeningDir("dr")} className={`h-9 rounded-md border px-3 text-xs font-bold ${openingDir === "dr" ? "border-bad-btn bg-bad-btn text-white" : "border-line bg-white"}`}>عليه</button>
-              <button type="button" onClick={() => setOpeningDir("cr")} className={`h-9 rounded-md border px-3 text-xs font-bold ${openingDir === "cr" ? "border-ok-btn bg-ok-btn text-white" : "border-line bg-white"}`}>له</button>
+              <button type="button" onClick={() => setOpeningDir("dr")} className={`h-9 rounded-md border px-3 text-xs font-bold ${openingDir === "dr" ? "border-bad bg-bad text-white" : "border-line bg-white"}`}>عليه</button>
+              <button type="button" onClick={() => setOpeningDir("cr")} className={`h-9 rounded-md border px-3 text-xs font-bold ${openingDir === "cr" ? "border-ok bg-ok text-white" : "border-line bg-white"}`}>له</button>
             </div>
           </div>
-          <p className="mt-1.5 text-[11px] text-warn">عند إدخال مبلغ أكبر من صفر يُنشئ النظام قيداً افتتاحياً متوازناً مقابل رأس المال (3101).</p>
+          <p className="mt-1.5 text-[11px] text-amber-800">عند إدخال مبلغ أكبر من صفر يُنشئ النظام قيداً افتتاحياً متوازناً مقابل رأس المال (3101).</p>
         </div>
 
         <Field label="العنوان / المدينة"><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="مثال: صنعاء — شارع الستين" className={inputCls} /></Field>
@@ -238,10 +235,9 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
   onCreated?: (code: string) => void;
 }) {
   const { activeCompanyId, company, items, addItem, closeModal, toast } = useApp();
-  const [categoryCatalog] = useState<string[]>(() => loadCategoryCatalog(activeCompanyId));
   const [barcode, setBarcode] = useState(initialBarcode);
   const [name, setName] = useState("");
-  const [category, setCategory] = useState(() => loadCategoryCatalog(activeCompanyId)[0] ?? "عام");
+  const [category, setCategory] = useState("عام");
   const [unit, setUnit] = useState("قطعة");
   const [cost, setCost] = useState("0");
   const [price, setPrice] = useState("0");
@@ -249,6 +245,7 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
   const [unitCatalog, setUnitCatalog] = useState<string[]>(() => loadUnitCatalog(activeCompanyId));
   const [unitModal, setUnitModal] = useState<{ initialUnit?: AltUnit; editingIndex?: number } | null>(null);
   const [showBarcode, setShowBarcode] = useState(Boolean(initialBarcode));
+  const [showMore, setShowMore] = useState(false);
   const [showUnits, setShowUnits] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
 
@@ -262,11 +259,10 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
     let code = `IT-${String(seq).padStart(4, "0")}`;
     while (items.some((i) => i.code === code)) { seq += 1; code = `IT-${String(seq).padStart(4, "0")}`; }
 
-    const chosenCategory = category.trim() || categoryCatalog[0] || "عام";
     const res = addItem({
       code,
       barcode: barcode.trim(),
-      name: name.trim(),
+      name: `${name.trim()}${category.trim() && category.trim() !== "عام" ? ` (${category.trim()})` : ""}`,
       unit: unit.trim() || "قطعة",
       cost: costNum,
       price: priceNum,
@@ -275,10 +271,12 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
       ...(altUnits.length ? { altUnits } : {}),
     });
     if (!res.ok) { setErrors([res.error ?? "تعذر حفظ الصنف."]); return; }
-    saveItemMeta(activeCompanyId, code, {
-      category: chosenCategory,
-      ...(altUnits.length ? { altUnits } : {}),
-    });
+    if (altUnits.length || (category.trim() && category.trim() !== "عام")) {
+      saveItemMeta(activeCompanyId, code, {
+        ...(category.trim() && category.trim() !== "عام" ? { category: category.trim() } : {}),
+        ...(altUnits.length ? { altUnits } : {}),
+      });
+    }
     toast("success", "تم إضافة الصنف السريع", `${code} – ${name.trim()}`);
     if (onCreated) onCreated(code);
     closeModal();
@@ -294,32 +292,20 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
             <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="مثال: سكر الأسرة 5 كجم" className={inputCls} />
           </Field>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="الفئة *">
-              <select
-                value={categoryCatalog.includes(category) ? category : (categoryCatalog[0] ?? "عام")}
-                onChange={(e) => setCategory(e.target.value)}
-                aria-label="فئة الصنف"
-                className={inputCls}
-              >
-                {categoryCatalog.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </Field>
-            <Field label="الوحدة الأساسية">
-              <input value={unit} onChange={(e) => setUnit(e.target.value)} list="mizan-quick-item-units" className={inputCls} />
-              <datalist id="mizan-quick-item-units">{unitCatalog.map((u) => <option key={u} value={u} />)}</datalist>
-            </Field>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
             <Field label="سعر التكلفة"><input type="number" min={0} step="any" value={cost} onChange={(e) => setCost(e.target.value)} className={`${inputCls} num`} /></Field>
             <Field label="سعر البيع"><input type="number" min={0} step="any" value={price} onChange={(e) => setPrice(e.target.value)} className={`${inputCls} num font-bold`} /></Field>
           </div>
           <div className="flex flex-wrap gap-1.5 text-xs">
             <button type="button" onClick={() => setShowBarcode((v) => !v)}
-              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 font-bold ${showBarcode ? "border-accent bg-accent text-accent-ink" : barcode.trim() ? "border-blue-mid bg-blue-soft text-blue-mid" : "border-line bg-slate-50 text-navy-800"}`}>
+              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 font-bold ${showBarcode ? "border-navy-800 bg-navy-800 text-white" : barcode.trim() ? "border-blue-mid bg-blue-soft text-blue-mid" : "border-line bg-slate-50 text-navy-800"}`}>
               {showBarcode ? <ChevronUp size={13} /> : <ChevronDown size={13} />} الباركود
             </button>
+            <button type="button" onClick={() => setShowMore((v) => !v)}
+              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 font-bold ${showMore ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-slate-50 text-navy-800"}`}>
+              {showMore ? <ChevronUp size={13} /> : <ChevronDown size={13} />} القسم والوحدة
+            </button>
             <button type="button" onClick={() => setShowUnits((v) => !v)}
-              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 font-bold ${showUnits ? "border-accent bg-accent text-accent-ink" : altUnits.length ? "border-blue-mid bg-blue-soft text-blue-mid" : "border-line bg-slate-50 text-navy-800"}`}>
+              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2.5 font-bold ${showUnits ? "border-navy-800 bg-navy-800 text-white" : altUnits.length ? "border-blue-mid bg-blue-soft text-blue-mid" : "border-line bg-slate-50 text-navy-800"}`}>
               {showUnits ? <ChevronUp size={13} /> : <ChevronDown size={13} />} وحدات إضافية{altUnits.length ? ` (${altUnits.length})` : ""}
             </button>
           </div>
@@ -327,6 +313,15 @@ export function QuickItemModal({ initialBarcode = "", onCreated }: {
             <Field label="الباركود (اختياري / تلقائي من الماسح)">
               <input value={barcode} onChange={(e) => setBarcode(e.target.value)} dir="ltr" placeholder="6281000..." className={`${inputCls} num`} />
             </Field>
+          )}
+          {showMore && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-line bg-slate-50 p-2.5">
+              <Field label="القسم / الفئة"><input value={category} onChange={(e) => setCategory(e.target.value)} className={inputCls} /></Field>
+              <Field label="الوحدة الأساسية">
+                <input value={unit} onChange={(e) => setUnit(e.target.value)} list="mizan-quick-item-units" className={inputCls} />
+                <datalist id="mizan-quick-item-units">{unitCatalog.map((u) => <option key={u} value={u} />)}</datalist>
+              </Field>
+            </div>
           )}
           {showUnits && (
             <div className="space-y-2 rounded-lg border border-line bg-slate-50 p-2.5">

@@ -6,10 +6,7 @@ import { ALL_ITEMS } from "@/lib/nav";
 export const dynamicParams = false;
 
 export function generateStaticParams() {
-  const planned = ALL_ITEMS.filter((i) => i.slug && !i.ready).map((i) => ({ module: i.slug }));
-  // Static export requires at least one generated parameter for this dynamic route.
-  // When every module is implemented, emit one deterministic not-found route.
-  return planned.length > 0 ? planned : [{ module: "__unavailable__" }];
+  return ALL_ITEMS.filter((i) => i.slug && !i.ready).map((i) => ({ module: i.slug }));
 }
 
 export default async function ModulePage({ params }: { params: Promise<{ module: string }> }) {
@@ -38,7 +35,7 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
         <p className="mb-5 rounded-md bg-blue-soft p-3 text-xs leading-relaxed text-blue-mid">
           المرحلة الأولى تشمل الهوية البصرية والهيكل الرئيسي ولوحة التحكم فقط. هذا القسم لم يبدأ تنفيذه بعد، وسيُبنى على نفس محرك القيد المزدوج المستخدم في لوحة التحكم.
         </p>
-        <Link href="/" className="inline-flex h-10 items-center rounded-md bg-accent px-4 text-sm font-bold text-accent-ink hover:bg-accent-hover">العودة إلى لوحة التحكم</Link>
+        <Link href="/" className="inline-flex h-10 items-center rounded-md bg-navy-800 px-4 text-sm font-bold text-white hover:bg-navy-700">العودة إلى لوحة التحكم</Link>
       </div>
     </div>
   );

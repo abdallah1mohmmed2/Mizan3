@@ -1,7 +1,6 @@
 import type { Item, JEntry, JLine, SourceDocumentLine } from "./demo-data";
 import { round2, type CurCode } from "./format";
 import { entryTotalBase } from "./accounting";
-import { getInvoicePaymentAllocatedAmount, getInvoiceReturnAmount } from "./voucher-utils";
 
 export type InvoiceKind = "sale" | "purchase";
 export type InvoiceMode = "items" | "free";
@@ -178,7 +177,7 @@ export function classifyInvoicePayStatus(
 export function getInvoiceDocTotal(entry: JEntry): number {
   const doc = entry.document;
   if (!doc) return 0;
-  if (doc.subtotal !== undefined || doc.taxAmount !== undefined || doc.extraCharges !== undefined || doc.lines.length === 0) {
+  if (doc.subtotal !== undefined || doc.taxAmount !== undefined || doc.extraCharges !== undefined) {
     return round2(doc.paidAmount + doc.dueAmount);
   }
   return round2(doc.lines.reduce((s, l) => s + l.lineTotal, 0));
@@ -191,50 +190,6 @@ export interface InvoiceRegisterFilters {
   entryStatus: "ALL" | "posted" | "draft" | "reversed";
   from: string;
   to: string;
-}
-
-export function getInvoiceEffectiveAmounts(
-  allEntries: JEntry[],
-  entry: JEntry,
-): {
-  total: number;
-  initialPaid: number;
-  settledAfter: number;
-  returnedAmount: number;
-  paidAmount: number;
-  dueAmount: number;
-  payStatus: InvoicePayStatus;
-} {
-  const doc = entry.document;
-  const total = getInvoiceDocTotal(entry);
-  if (!doc) {
-    return { total: 0, initialPaid: 0, settledAfter: 0, returnedAmount: 0, paidAmount: 0, dueAmount: 0, payStatus: "paid" };
-  }
-  const initialPaid = round2(doc.paidAmount);
-  const activePosted = entry.status === "posted" && !entry.reversedBy;
-  const settledAfter = activePosted ? getInvoicePaymentAllocatedAmount(allEntries, entry.id) : 0;
-  const returnedAmount = activePosted ? getInvoiceReturnAmount(allEntries, entry.id) : 0;
-  // Keep cash collected distinct from returned goods. Returns reduce the receivable,
-  // while only receipts/payments increase the collected/paid amount.
-  const paidAmount = round2(Math.min(total, initialPaid + settledAfter));
-  const dueAmount = round2(Math.max(0, doc.dueAmount - settledAfter - returnedAmount));
-  const payStatus = classifyInvoicePayStatus(paidAmount, dueAmount);
-  return { total, initialPaid, settledAfter, returnedAmount, paidAmount, dueAmount, payStatus };
-}
-
-export function isInvoiceOverdue(
-  entry: JEntry,
-  effectiveDue: number,
-  today: string,
-): boolean {
-  const dueDate = entry.document?.dueDate;
-  return (
-    entry.status === "posted" &&
-    !entry.reversedBy &&
-    effectiveDue > 0.005 &&
-    Boolean(dueDate) &&
-    (dueDate as string) < today
-  );
 }
 
 export function filterInvoiceRegister(
@@ -253,8 +208,8 @@ export function filterInvoiceRegister(
       if (filters.from && e.date < filters.from) return false;
       if (filters.to && e.date > filters.to) return false;
       if (filters.payStatus !== "ALL") {
-        const eff = getInvoiceEffectiveAmounts(entries, e);
-        if (eff.payStatus !== filters.payStatus) return false;
+        const ps = classifyInvoicePayStatus(e.document.paidAmount, e.document.dueAmount);
+        if (ps !== filters.payStatus) return false;
       }
       if (q) {
         const hay = [
@@ -262,8 +217,6 @@ export function filterInvoiceRegister(
           e.desc,
           e.document.partyName,
           e.document.note ?? "",
-          e.document.salesRep ?? "",
-          e.document.costCenter ?? "",
           ...e.document.lines.map((l) => `${l.itemName} ${l.itemCode}`),
         ]
           .join(" ")
@@ -275,21 +228,16 @@ export function filterInvoiceRegister(
     .sort((a, b) => b.date.localeCompare(a.date) || b.no.localeCompare(a.no));
 }
 
-export function summarizeInvoiceRegister(
-  entries: JEntry[],
-  allEntries: JEntry[] = entries,
-): {
+export function summarizeInvoiceRegister(entries: JEntry[]): {
   count: number;
   totalBase: number;
   paidBase: number;
   dueBase: number;
-  returnedBase: number;
   draftCount: number;
 } {
   let totalBase = 0;
   let paidBase = 0;
   let dueBase = 0;
-  let returnedBase = 0;
   let draftCount = 0;
 
   for (const e of entries) {
@@ -301,11 +249,9 @@ export function summarizeInvoiceRegister(
     const rate = e.baseRate ?? e.rate ?? 1;
     const doc = e.document;
     if (!doc) continue;
-    const eff = getInvoiceEffectiveAmounts(allEntries, e);
     totalBase += entryTotalBase(e) > 0 ? round2((doc.paidAmount + doc.dueAmount) * rate) : 0;
-    paidBase += round2(eff.paidAmount * rate);
-    dueBase += round2(eff.dueAmount * rate);
-    returnedBase += round2(eff.returnedAmount * rate);
+    paidBase += round2(doc.paidAmount * rate);
+    dueBase += round2(doc.dueAmount * rate);
   }
 
   return {
@@ -313,67 +259,8 @@ export function summarizeInvoiceRegister(
     totalBase: round2(totalBase),
     paidBase: round2(paidBase),
     dueBase: round2(dueBase),
-    returnedBase: round2(returnedBase),
     draftCount,
   };
-}
-
-function csvCell(val: string | number): string {
-  const s = String(val);
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-/** Exports filtered invoices to a UTF-8 BOM CSV string with Arabic headers. */
-export function exportInvoicesCsv(
-  entries: JEntry[],
-  allEntries: JEntry[],
-  kind: InvoiceKind,
-): string {
-  const isSale = kind === "sale";
-  const header = [
-    "التاريخ",
-    "رقم الفاتورة",
-    isSale ? "العميل" : "المورد",
-    "العملة",
-    "الإجمالي",
-    "المرتجع",
-    isSale ? "المحصّل" : "المدفوع",
-    "المتبقي",
-    "الحالة",
-    "تاريخ الاستحقاق",
-    "المندوب",
-    "مركز التكلفة",
-    "ملاحظات",
-  ];
-  const rows = entries.map((e) => {
-    const doc = e.document!;
-    const eff = getInvoiceEffectiveAmounts(allEntries, e);
-    const status = e.reversedBy
-      ? "معكوسة"
-      : e.status === "draft"
-        ? "مسودة"
-        : eff.payStatus === "paid"
-          ? "مدفوعة"
-          : eff.payStatus === "partial"
-            ? "جزئية"
-            : "آجلة";
-    return [
-      e.date,
-      e.no,
-      doc.partyName,
-      e.cur,
-      eff.total.toFixed(2),
-      eff.returnedAmount.toFixed(2),
-      eff.paidAmount.toFixed(2),
-      eff.dueAmount.toFixed(2),
-      status,
-      doc.dueDate ?? "",
-      doc.salesRep ?? "",
-      doc.costCenter ?? "",
-      doc.note ?? "",
-    ].map(csvCell).join(",");
-  });
-  return "\uFEFF" + [header.map(csvCell).join(","), ...rows].join("\r\n");
 }
 
 /**

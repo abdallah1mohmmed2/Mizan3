@@ -2,37 +2,21 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDownCircle, ArrowUpCircle, FileText, Layers, Minus, PauseCircle, PlayCircle, Plus, Printer, Receipt, RotateCcw, ScanBarcode, Search,
+  Minus, PauseCircle, PlayCircle, Plus, Printer, Receipt, RotateCcw, ScanBarcode, Search,
   Share2, ShoppingCart, Store, Trash2, UserPlus,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, ErrorList, Field, Modal, Panel, inputCls, printModal } from "@/components/ui/ui";
-import { partyBalances } from "@/lib/accounting";
-import { buildShiftCloseSummary } from "@/lib/batch3-erp";
-import { buildWarehouseBalanceMap, itemWarehouseBalance } from "@/lib/inventory";
+import { itemWarehouseBalance } from "@/lib/inventory";
 import { CURRENCIES, fmtDate, localISODate, round2 } from "@/lib/format";
 import { buildWhatsAppUrl, loadPrintSettings } from "@/lib/app-prefs";
 import {
   findItemByBarcodeOrUnit, getEffectiveAltUnits,
-  loadAllItemMeta, loadCategoryCatalog, loadCategoryFunds, loadLastPosReceipt, loadParkedCarts, saveCategoryFunds, saveLastPosReceipt, saveParkedCarts,
+  loadAllItemMeta, loadLastPosReceipt, loadParkedCarts, saveLastPosReceipt, saveParkedCarts,
   type AltUnit, type ItemExtendedMeta, type ParkedCart, type SavedPosReceipt,
 } from "@/lib/items-pos-store";
-import {
-  allocateAmountByWeights,
-  defaultFundName,
-  findExistingCategoryFund,
-  nextCashAccountCode,
-} from "@/lib/category-funds";
 import { encodeTlvQrBase64 } from "@/lib/tax-utils";
 import { BarcodeScannerModal, QrCodeImg } from "@/components/inventory/BarcodeTools";
-import { EditItemModal } from "@/components/inventory/EditItemModal";
-import { VoiceInputButton } from "@/components/modals/quick/QuickWidgets";
-import { parseVoiceItemCommand } from "@/lib/voice-parse";
-import { CategoryFilterChips } from "./CategoryFilterChips";
-import { DailyCashLogPanel } from "./DailyCashLogPanel";
-import { PosItemCard } from "./PosItemCard";
-import { ShiftReportModal } from "./ShiftReportModal";
-import type { Account, Item, PosShift } from "@/lib/demo-data";
 
 interface CartRow {
   itemCode: string;
@@ -51,35 +35,22 @@ const makeParkId = () =>
 export function PosManager() {
   const {
     activeCompanyId, items, warehouses, accounts, parties, entries, posShifts, company, money,
-    addAccountsBatch, openPosShift, checkoutPos, recordShiftCashMovement, closePosShift, openModal, toast,
+    openPosShift, checkoutPos, closePosShift, openModal, toast,
   } = useApp();
 
   const searchRef = useRef<HTMLInputElement>(null);
   const printPrefs = useMemo(() => loadPrintSettings(), []);
   const [itemMeta, setItemMeta] = useState<Record<string, ItemExtendedMeta>>(() => loadAllItemMeta(activeCompanyId));
-  const [categoryCatalog, setCategoryCatalog] = useState<string[]>(() => loadCategoryCatalog(activeCompanyId));
-  const [categoryFundMap, setCategoryFundMap] = useState<Record<string, string>>(() => loadCategoryFunds(activeCompanyId));
   const [parked, setParked] = useState<ParkedCart[]>(() => loadParkedCarts(activeCompanyId));
   const [lastReceipt, setLastReceipt] = useState<SavedPosReceipt | null>(() => loadLastPosReceipt(activeCompanyId));
 
   useEffect(() => {
-    const syncMeta = () => {
-      setItemMeta(loadAllItemMeta(activeCompanyId));
-      setCategoryCatalog(loadCategoryCatalog(activeCompanyId));
-      setCategoryFundMap(loadCategoryFunds(activeCompanyId));
-    };
     const t = window.setTimeout(() => {
-      syncMeta();
+      setItemMeta(loadAllItemMeta(activeCompanyId));
       setParked(loadParkedCarts(activeCompanyId));
       setLastReceipt(loadLastPosReceipt(activeCompanyId));
     }, 0);
-    window.addEventListener("mizan-categories-updated", syncMeta);
-    window.addEventListener("mizan-item-meta-updated", syncMeta);
-    return () => {
-      window.clearTimeout(t);
-      window.removeEventListener("mizan-categories-updated", syncMeta);
-      window.removeEventListener("mizan-item-meta-updated", syncMeta);
-    };
+    return () => window.clearTimeout(t);
   }, [activeCompanyId]);
 
   const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
@@ -87,12 +58,9 @@ export function PosManager() {
     () => accounts.filter((a) => a.leaf && (a.role === "cash" || a.role === "bank") && (a.cur ?? company.baseCurrency) === company.baseCurrency),
     [accounts, company.baseCurrency],
   );
+  const bankAccounts = useMemo(() => baseCashAccounts.filter((a) => a.role === "bank"), [baseCashAccounts]);
   const activeCustomers = useMemo(() => parties.filter((p) => p.active !== false && p.kind === "customer"), [parties]);
-  const openShifts = useMemo(() => posShifts.filter((s) => s.status === "open"), [posShifts]);
-  const [selectedShiftId, setSelectedShiftId] = useState<string>("");
-  const activeShift = openShifts.find((s) => s.id === selectedShiftId) ?? openShifts[0] ?? null;
-  const custBalances = useMemo(() => partyBalances(entries, "customer"), [entries]);
-  const leafAccounts = useMemo(() => accounts.filter((a) => a.leaf), [accounts]);
+  const activeShift = posShifts.find((s) => s.status === "open") ?? null;
 
   // فتح وردية
   const [shiftWh, setShiftWh] = useState(() => activeWarehouses[0]?.id ?? "");
@@ -105,67 +73,45 @@ export function PosManager() {
   const [cart, setCart] = useState<CartRow[]>([]);
   const [discount, setDiscount] = useState("0");
   const [taxRate, setTaxRate] = useState(() => String(company.defaultTaxRate ?? 0));
-  const [paymentMode, setPaymentMode] = useState<"cash" | "credit">("cash");
+  const [paymentMode, setPaymentMode] = useState<"cash" | "credit" | "split">("cash");
   const [partyId, setPartyId] = useState("");
   const [paidInput, setPaidInput] = useState("");
+  const [splitCash, setSplitCash] = useState("0");
+  const [splitBank, setSplitBank] = useState("0");
+  const [splitCredit, setSplitCredit] = useState("0");
+  const [splitBankAcc, setSplitBankAcc] = useState(() => bankAccounts[0]?.code ?? baseCashAccounts[0]?.code ?? "");
   const [saleDate, setSaleDate] = useState(localISODate);
   const [errors, setErrors] = useState<string[]>([]);
 
   // النوافذ الفرعية
   const [closingShift, setClosingShift] = useState(false);
   const [countedCash, setCountedCash] = useState("");
-  const [closeNote, setCloseNote] = useState("");
-  const [overrideLimit, setOverrideLimit] = useState(false);
-  const [movementKind, setMovementKind] = useState<"in" | "out" | null>(null);
-  const [movementAmt, setMovementAmt] = useState("");
-  const [movementReason, setMovementReason] = useState("");
-  const [movementCounterAcc, setMovementCounterAcc] = useState("");
-  const [reportShift, setReportShift] = useState<PosShift | null>(null);
-  const [shiftSearch, setShiftSearch] = useState("");
-  const [shiftStatusFilter, setShiftStatusFilter] = useState<"all" | "open" | "closed">("all");
-  const [shiftWhFilter, setShiftWhFilter] = useState("all");
-  const [showNewShiftModal, setShowNewShiftModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [showParked, setShowParked] = useState(false);
   const [receipt, setReceipt] = useState<SavedPosReceipt | null>(null);
-  const [editingItem, setEditingItem] = useState<{ item: Item; meta: ItemExtendedMeta } | null>(null);
-  const [tab, setTab] = useState<"main" | "more">("main");
 
   const baseSym = CURRENCIES[company.baseCurrency].symbol;
 
   const categories = useMemo(
-    () => Array.from(new Set([...categoryCatalog, ...items.map((i) => itemMeta[i.code]?.category).filter(Boolean)])) as string[],
-    [categoryCatalog, items, itemMeta],
-  );
-
-  const activeCatFilter = catFilter && categories.includes(catFilter) ? catFilter : "";
-  const [renderLimitState, setRenderLimitState] = useState<{ key: string; limit: number }>({ key: "", limit: 80 });
-  const filterKey = `${query.trim().toLowerCase()}|${activeCatFilter}`;
-  const visibleLimit = renderLimitState.key === filterKey ? renderLimitState.limit : 80;
-
-  const shiftBalances = useMemo(
-    () => (activeShift ? buildWarehouseBalanceMap(entries, items, warehouses, activeShift.warehouseId) : new Map<string, number>()),
-    [activeShift, entries, items, warehouses],
+    () => Array.from(new Set(items.map((i) => itemMeta[i.code]?.category).filter(Boolean))) as string[],
+    [items, itemMeta],
   );
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items.filter((it) => {
       if (it.active === false) return false;
-      if (activeCatFilter && (itemMeta[it.code]?.category ?? "") !== activeCatFilter) return false;
+      if (catFilter && (itemMeta[it.code]?.category ?? "") !== catFilter) return false;
       if (!q) return true;
       const unitBarcodes = getEffectiveAltUnits(it, itemMeta[it.code]).map((u) => u.barcode ?? "").join(" ").toLowerCase();
       return it.name.toLowerCase().includes(q) || it.code.toLowerCase().includes(q) || it.barcode.toLowerCase().includes(q) || unitBarcodes.includes(q);
     });
-  }, [items, query, activeCatFilter, itemMeta]);
+  }, [items, query, catFilter, itemMeta]);
 
-  const visibleItems = useMemo(() => filteredItems.slice(0, visibleLimit), [filteredItems, visibleLimit]);
-
-  const addToCart = useCallback((itemCode: string, forcedAlt?: AltUnit, qty = 1) => {
+  const addToCart = useCallback((itemCode: string, forcedAlt?: AltUnit) => {
     if (!activeShift) return;
     const item = items.find((i) => i.code === itemCode);
     if (!item) return;
-    const addQty = Math.max(0.01, round2(qty));
     const altUnits = getEffectiveAltUnits(item, itemMeta[item.code]);
     const pickedAlt = forcedAlt ?? altUnits.find((u) => u.isDefaultSale);
     const targetUnit = pickedAlt ? pickedAlt.name : item.unit;
@@ -173,8 +119,8 @@ export function PosManager() {
     const targetPrice = pickedAlt ? pickedAlt.price : item.price;
 
     const avail = itemWarehouseBalance(entries, items, warehouses, item.code, activeShift.warehouseId);
-    if (avail < addQty * targetFactor) {
-      toast("warn", "رصيد غير كافٍ", `لا يوجد رصيد متاح لـ ${addQty} ${targetUnit} من «${item.name}» (المتاح: ${avail} ${item.unit}).`);
+    if (avail < targetFactor) {
+      toast("warn", "رصيد غير كافٍ", `لا يوجد رصيد متاح لـ 1 ${targetUnit} من «${item.name}» (المتاح: ${avail} ${item.unit}).`);
       return;
     }
     setCart((prev) => {
@@ -184,38 +130,14 @@ export function PosManager() {
         .reduce((s, r) => s + r.quantity * r.unitFactor, 0);
       const existing = prev.find((r) => r.itemCode === item.code && r.unit === targetUnit && r.unitFactor === targetFactor);
       if (existing) {
-        const nextBase = round2(usedOther + (existing.quantity + addQty) * targetFactor);
+        const nextBase = round2(usedOther + (existing.quantity + 1) * targetFactor);
         if (nextBase > avail + 0.0001) { toast("warn", "تجاوز الرصيد المتاح", `المتاح: ${avail} ${item.unit}`); return prev; }
-        return prev.map((r) => r.itemCode === item.code && r.unit === targetUnit && r.unitFactor === targetFactor ? { ...r, quantity: round2(r.quantity + addQty), available: avail } : r);
+        return prev.map((r) => r.itemCode === item.code && r.unit === targetUnit && r.unitFactor === targetFactor ? { ...r, quantity: round2(r.quantity + 1), available: avail } : r);
       }
-      if (usedOther + addQty * targetFactor > avail + 0.0001) { toast("warn", "تجاوز الرصيد المتاح", `المتاح: ${avail} ${item.unit}`); return prev; }
-      return [...prev, { itemCode: item.code, name: item.name, unit: targetUnit, unitFactor: targetFactor, unitPrice: targetPrice, quantity: addQty, lineDiscount: 0, available: avail }];
+      if (usedOther + targetFactor > avail + 0.0001) { toast("warn", "تجاوز الرصيد المتاح", `المتاح: ${avail} ${item.unit}`); return prev; }
+      return [...prev, { itemCode: item.code, name: item.name, unit: targetUnit, unitFactor: targetFactor, unitPrice: targetPrice, quantity: 1, lineDiscount: 0, available: avail }];
     });
   }, [activeShift, entries, itemMeta, items, toast, warehouses]);
-
-  const handleVoiceCommand = useCallback((transcript: string) => {
-    const raw = transcript.trim();
-    if (!raw) return;
-    const parsed = parseVoiceItemCommand(raw, items);
-    if (parsed.item) {
-      if (!activeShift) return;
-      const altUnits = getEffectiveAltUnits(parsed.item, itemMeta[parsed.item.code]);
-      const pickedAlt = altUnits.find((u) => u.isDefaultSale);
-      const factor = pickedAlt ? pickedAlt.factor : 1;
-      const avail = itemWarehouseBalance(entries, items, warehouses, parsed.item.code, activeShift.warehouseId);
-      const usedInCart = cart
-        .filter((r) => r.itemCode === parsed.item!.code)
-        .reduce((s, r) => s + r.quantity * r.unitFactor, 0);
-      addToCart(parsed.item.code, undefined, parsed.quantity);
-      if (usedInCart + parsed.quantity * factor <= avail + 0.0001) {
-        setQuery("");
-        toast("success", `أُضيف ${parsed.item.name} بالصوت`, `الكمية: ${parsed.quantity}`);
-      }
-      return;
-    }
-    setQuery(parsed.queryText || raw);
-    toast("info", "تم تحويل الصوت إلى بحث", `المسموع: «${raw}»`);
-  }, [activeShift, addToCart, cart, entries, itemMeta, items, toast, warehouses]);
 
   const handleBarcodeSubmit = useCallback((raw: string) => {
     const code = raw.trim();
@@ -251,6 +173,9 @@ export function PosManager() {
   const taxAmount = taxPct > 0 ? round2((taxable * taxPct) / 100) : 0;
   const total = round2(taxable + taxAmount);
 
+  const paidNum = paidInput === "" ? total : Math.max(0, Number(paidInput) || 0);
+  const changeDue = paymentMode === "cash" ? round2(paidNum - total) : 0;
+
   const holdCart = useCallback(() => {
     if (!cart.length) { toast("warn", "السلة فارغة"); return; }
     const customer = activeCustomers.find((c) => c.id === partyId)?.name;
@@ -268,6 +193,7 @@ export function PosManager() {
     saveParkedCarts(activeCompanyId, next);
     setCart([]);
     setDiscount("0");
+    setPaidInput("");
     toast("info", "تم تعليق الفاتورة", entry.label);
   }, [activeCompanyId, activeCustomers, cart, discount, parked, partyId, taxRate, toast]);
 
@@ -280,7 +206,6 @@ export function PosManager() {
     setParked(next);
     saveParkedCarts(activeCompanyId, next);
     setShowParked(false);
-    setTab("main");
     toast("success", "تم استرجاع الفاتورة المعلّقة", pk.label);
   };
 
@@ -288,26 +213,7 @@ export function PosManager() {
     const res = openPosShift(shiftWh || activeWarehouses[0]?.id, shiftCashAcc || baseCashAccounts[0]?.code, Number(openingCash) || 0);
     if (!res.ok) { setErrors([res.error ?? "تعذر فتح الوردية."]); return; }
     setErrors([]);
-    if (res.shift) setSelectedShiftId(res.shift.id);
-    setShowNewShiftModal(false);
     toast("success", "تم فتح وردية نقطة البيع", `معرف الوردية: ${res.shift?.id}`);
-  };
-
-  const handleSaveMovement = () => {
-    if (!activeShift || !movementKind) return;
-    const res = recordShiftCashMovement(
-      activeShift.id,
-      movementKind,
-      Number(movementAmt) || 0,
-      movementReason,
-      movementCounterAcc || (movementKind === "in" ? "1102" : "5208"),
-      localISODate(),
-    );
-    if (!res.ok) { toast("error", "تعذر تسجيل الحركة", res.error); return; }
-    toast("success", movementKind === "in" ? "تم تسجيل تغذية الصندوق" : "تم تسجيل سحب نقدي", res.entryNo);
-    setMovementKind(null);
-    setMovementAmt("");
-    setMovementReason("");
   };
 
   const handleCheckout = useCallback(() => {
@@ -327,86 +233,7 @@ export function PosManager() {
       }
     }
 
-    // التحقق من المدفوع وسقف المديونية للعميل عند البيع الآجل
-    const rawCreditPaid = paymentMode === "credit" ? (paidInput.trim() === "" ? 0 : Number(paidInput)) : 0;
-    if (paymentMode === "credit" && (!Number.isFinite(rawCreditPaid) || rawCreditPaid < 0)) {
-      setErrors(["المبلغ المدفوع يجب أن يكون صفراً أو أكبر."]);
-      return;
-    }
-    const creditPaidAmt = paymentMode === "credit" ? round2(rawCreditPaid) : 0;
-    if (paymentMode === "credit" && creditPaidAmt > total + 0.005) {
-      setErrors([`المبلغ المدفوع (${money(creditPaidAmt)}) لا يمكن أن يتجاوز إجمالي الفاتورة (${money(total)}).`]);
-      return;
-    }
-    const creditPortion = paymentMode === "credit" ? round2(Math.max(0, total - creditPaidAmt)) : 0;
-    if (creditPortion > 0 && partyId) {
-      const custObj = parties.find((p) => p.id === partyId);
-      const curBal = custBalances.get(partyId) ?? 0;
-      if (custObj?.limit && custObj.limit > 0 && curBal + creditPortion > custObj.limit && !overrideLimit) {
-        setErrors([`تجاوز سقف المديونية للعميل «${custObj.name}» (${money(curBal + creditPortion)} > ${money(custObj.limit)}). فعّل خيار التجاوز أو ارفع المدفوع.`]);
-        return;
-      }
-    }
-
-    // توزيع النقدي تلقائياً على صناديق الفئات (مع إنشاء صندوق باسم الفئة تلقائياً إذا لم يوجد)
-    const cashTarget = paymentMode === "cash" ? total : creditPaidAmt;
-    let cashAllocations: { acc: string; dr: number; memo?: string }[] | undefined;
-    const allocatedFundNames: string[] = [];
-
-    if (cashTarget > 0) {
-      const simulatedAccounts: Account[] = [...accounts];
-      const nextFundMap: Record<string, string> = { ...categoryFundMap };
-      const accountsToAdd: Account[] = [];
-      let mapChanged = false;
-
-      const weights = cart.map((row) => {
-        const cat = (itemMeta[row.itemCode]?.category ?? "").trim() || "عام";
-        let fund = findExistingCategoryFund(cat, simulatedAccounts, nextFundMap, company.baseCurrency);
-        if (!fund) {
-          const code = nextCashAccountCode(simulatedAccounts);
-          fund = {
-            code,
-            name: defaultFundName(cat),
-            type: "asset",
-            parent: "11",
-            leaf: true,
-            role: "cash",
-            cur: company.baseCurrency,
-            active: true,
-          };
-          simulatedAccounts.push(fund);
-          accountsToAdd.push(fund);
-          nextFundMap[cat] = code;
-          mapChanged = true;
-        } else if (nextFundMap[cat] !== fund.code) {
-          nextFundMap[cat] = fund.code;
-          mapChanged = true;
-        }
-        const net = Math.max(0, round2(row.quantity * row.unitPrice - (row.lineDiscount || 0)));
-        return { key: fund.code, weight: net };
-      });
-
-      if (accountsToAdd.length > 0) {
-        addAccountsBatch(accountsToAdd);
-      }
-      if (mapChanged) {
-        saveCategoryFunds(activeCompanyId, nextFundMap);
-        setCategoryFundMap(nextFundMap);
-      }
-
-      const distributed = allocateAmountByWeights(cashTarget, weights);
-      if (distributed.length > 0) {
-        cashAllocations = distributed.map((d) => {
-          const accObj = simulatedAccounts.find((a) => a.code === d.key);
-          const label = accObj?.name ?? d.key;
-          if (!allocatedFundNames.includes(label)) allocatedFundNames.push(label);
-          return { acc: d.key, dr: d.amount, memo: `تحصيل نقدي – ${label}` };
-        });
-      }
-    }
-
     const res = checkoutPos({
-      shiftId: activeShift?.id,
       cart: cart.map((r) => ({
         itemCode: r.itemCode,
         quantity: round2(r.quantity * r.unitFactor),
@@ -419,11 +246,12 @@ export function PosManager() {
       discount: discVal,
       taxRate: taxPct,
       paymentMode,
-      settlementAccount: cashAllocations?.[0]?.acc ?? activeShift?.cashAccount,
-      paidAmount: paymentMode === "credit" ? creditPaidAmt : undefined,
-      cashAllocations,
-      partyId: paymentMode === "credit" ? partyId : undefined,
+      settlementAccount: activeShift?.cashAccount,
+      partyId: paymentMode !== "cash" ? partyId : undefined,
       date: saleDate,
+      split: paymentMode === "split"
+        ? { cash: Number(splitCash) || 0, bank: Number(splitBank) || 0, credit: Number(splitCredit) || 0, bankAccount: splitBankAcc }
+        : undefined,
     });
     if (!res.ok || !res.entry) { setErrors([res.error ?? "تعذر إتمام البيع."]); return; }
     setErrors([]);
@@ -442,9 +270,6 @@ export function PosManager() {
       tlvQr = "";
     }
 
-    const finalPaid = res.paidAmount ?? (paymentMode === "cash" ? total : creditPaidAmt);
-    const finalDue = res.dueAmount ?? (paymentMode === "credit" ? creditPortion : 0);
-
     const savedRec: SavedPosReceipt = {
       entryId: res.entry.id,
       entryNo: res.entry.no,
@@ -452,53 +277,42 @@ export function PosManager() {
       timestamp: new Date().toLocaleTimeString("ar-YE", { hour: "2-digit", minute: "2-digit" }),
       customerName: cust?.name ?? "عميل نقدي",
       customerPhone: cust?.phone,
-      paymentSummary: paymentMode === "cash" ? "نقدي" : "آجل",
+      paymentSummary: paymentMode === "cash" ? "نقدي" : paymentMode === "credit" ? "آجل" : "دفع مختلط",
       subtotal: res.subtotal ?? subtotal,
       discount: res.discount ?? round2(discVal + lineDiscTotal),
       taxAmount: res.taxAmount ?? taxAmount,
       taxRate: taxPct,
       total: res.total ?? total,
-      paidAmount: paymentMode === "credit" ? finalPaid : 0,
-      changeDue: paymentMode === "credit" ? finalDue : 0,
-      creditAmount: paymentMode === "credit" ? finalDue : undefined,
+      paidAmount: paymentMode === "cash" ? paidNum : paymentMode === "split" ? round2((Number(splitCash) || 0) + (Number(splitBank) || 0)) : 0,
+      changeDue: paymentMode === "cash" ? Math.max(0, changeDue) : 0,
+      cashPaid: paymentMode === "split" ? Number(splitCash) || 0 : undefined,
+      bankPaid: paymentMode === "split" ? Number(splitBank) || 0 : undefined,
+      creditAmount: paymentMode === "split" ? Number(splitCredit) || 0 : undefined,
       tlvQr,
       items: cart.map((c) => ({
         itemCode: c.itemCode, name: c.name, unit: c.unit, quantity: c.quantity, unitPrice: c.unitPrice,
         lineTotal: round2(c.quantity * c.unitPrice - c.lineDiscount),
       })),
     };
-    // في البيع النقدي لا نفتح نافذة الفاتورة تلقائياً — تُضاف للحركة اليومية بالأسفل وتبقى متاحة عبر F8 أو «آخر إيصال»
-    if (paymentMode !== "cash") {
-      setReceipt(savedRec);
-    }
+    setReceipt(savedRec);
     setLastReceipt(savedRec);
     saveLastPosReceipt(activeCompanyId, savedRec);
     setCart([]);
     setDiscount("0");
     setPaidInput("");
-    setOverrideLimit(false);
-    const fundsHint = allocatedFundNames.length ? ` · ${allocatedFundNames.join("، ")}` : "";
-    toast(
-      "success",
-      paymentMode === "cash" ? "تم تسجيل البيع النقدي في الحركة اليومية" : "تم إتمام البيع وترحيل القيد",
-      `${res.entry.no} بمبلغ ${money(res.total ?? total)}${fundsHint}`,
-    );
+    setSplitCash("0"); setSplitBank("0"); setSplitCredit("0");
+    toast("success", "تم إتمام البيع وترحيل القيد", `فاتورة ${res.entry.no} بمبلغ ${money(res.total ?? total)}`);
   }, [
-    accounts, activeCompanyId, activeShift?.cashAccount, activeShift?.id, addAccountsBatch, cart, categoryFundMap,
-    checkoutPos, company.baseCurrency, company.name, company.taxNumber, custBalances, discVal, itemMeta, items,
-    lineDiscTotal, money, overrideLimit, paidInput, parties, partyId, paymentMode, printPrefs.belowCostRule, saleDate,
-    subtotal, taxAmount, taxPct, toast, total,
+    activeCompanyId, activeShift?.cashAccount, cart, changeDue, checkoutPos, company.name, company.taxNumber,
+    discVal, items, lineDiscTotal, money, paidNum, parties, partyId, paymentMode, printPrefs.belowCostRule,
+    saleDate, splitBank, splitBankAcc, splitCash, splitCredit, subtotal, taxAmount, taxPct, toast, total,
   ]);
 
   // اختصارات الكاشير: F2 بحث، F4 تعليق، F8 إعادة طباعة، F9 إتمام البيع
   useEffect(() => {
     if (!activeShift) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "F2") {
-        e.preventDefault();
-        setTab("main");
-        requestAnimationFrame(() => searchRef.current?.focus());
-      }
+      if (e.key === "F2") { e.preventDefault(); searchRef.current?.focus(); }
       else if (e.key === "F4") { e.preventDefault(); holdCart(); }
       else if (e.key === "F8" && lastReceipt) { e.preventDefault(); setReceipt(lastReceipt); }
       else if (e.key === "F9" && cart.length > 0) { e.preventDefault(); handleCheckout(); }
@@ -509,99 +323,36 @@ export function PosManager() {
 
   const handleCloseShift = () => {
     if (!activeShift) return;
-    const res = closePosShift(activeShift.id, Number(countedCash) || 0, localISODate(), closeNote);
+    const res = closePosShift(activeShift.id, Number(countedCash) || 0, localISODate());
     if (!res.ok) { toast("error", "تعذر إغلاق الوردية", res.error); return; }
     setClosingShift(false);
     setCountedCash("");
-    setCloseNote("");
     const v = res.variance ?? 0;
     toast("success", "تم إغلاق الوردية بنجاح", Math.abs(v) < 0.005 ? "الصندوق مطابق تماماً." : `فرق النقدية: ${money(v)}`);
   };
 
-  const filteredShifts = useMemo(() => {
-    const q = shiftSearch.trim().toLowerCase();
-    return posShifts.filter((s) => {
-      if (shiftStatusFilter !== "all" && s.status !== shiftStatusFilter) return false;
-      if (shiftWhFilter !== "all" && s.warehouseId !== shiftWhFilter) return false;
-      if (q) {
-        const whName = warehouses.find((w) => w.id === s.warehouseId)?.name ?? s.warehouseId;
-        const hay = `${s.id} ${s.openedBy} ${whName}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [posShifts, shiftSearch, shiftStatusFilter, shiftWhFilter, warehouses]);
-
-  const activeExpectedCash = activeShift ? buildShiftCloseSummary(activeShift, 0).expected : 0;
-
   return (
-    <div className="mx-auto max-w-[1460px] space-y-3">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">الكاشير</h1>
+    <div className="mx-auto max-w-[1460px] space-y-4">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <nav className="mb-0.5 text-xs text-muted">المبيعات والمشتريات / <span className="font-bold text-navy-800">نقطة البيع (POS)</span></nav>
+          <h1 className="text-xl font-extrabold text-navy-900 md:text-2xl">نقطة البيع السريعة وإدارة الورديات</h1>
+          <p className="text-xs text-muted">اختصارات الكاشير: <kbd className="rounded border px-1">F2</kbd> بحث · <kbd className="rounded border px-1">F4</kbd> تعليق · <kbd className="rounded border px-1">F8</kbd> آخر إيصال · <kbd className="rounded border px-1">F9</kbd> إتمام البيع</p>
+        </div>
         {activeShift && (
           <div className="flex flex-wrap items-center gap-1.5">
-            {openShifts.length > 1 ? (
-              <select
-                value={activeShift.id}
-                onChange={(e) => setSelectedShiftId(e.target.value)}
-                aria-label="اختيار الوردية"
-                className="h-8 rounded-md border border-ok-border bg-ok-soft px-2 text-xs font-bold text-ok"
-              >
-                {openShifts.map((s) => (
-                  <option key={s.id} value={s.id}>{s.id} · {warehouses.find((w) => w.id === s.warehouseId)?.name ?? s.warehouseId}</option>
-                ))}
-              </select>
-            ) : (
-              <Badge tone="green">وردية: {activeShift.id}</Badge>
-            )}
+            <Badge tone="green">وردية: {activeShift.id}</Badge>
             <Badge tone="navy">فواتير: {activeShift.salesCount} · نقدي: {money(activeShift.cashSales)}</Badge>
+            {parked.length > 0 && <Btn size="sm" variant="outline" onClick={() => setShowParked(true)}><PlayCircle size={14} /> معلّقة ({parked.length})</Btn>}
+            {lastReceipt && <Btn size="sm" onClick={() => setReceipt(lastReceipt)}><Printer size={14} /> آخر إيصال</Btn>}
+            <Btn size="sm" onClick={() => openModal({ kind: "return-pre", initialOp: "salesReturn" })}><RotateCcw size={14} /> مرتجع سريع</Btn>
+            <Btn size="sm" variant="danger" onClick={() => { setCountedCash(String(round2(activeShift.openingCash + activeShift.cashSales))); setClosingShift(true); }}>إغلاق الوردية</Btn>
           </div>
         )}
       </header>
 
-      <div
-        role="tablist"
-        aria-label="أقسام الكاشير"
-        className="no-print grid grid-cols-2 gap-1.5 rounded-xl border border-line bg-surface p-1.5 sm:inline-grid sm:w-auto sm:min-w-[340px]"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "main"}
-          aria-controls="pos-panel-main"
-          id="pos-tab-main"
-          onClick={() => setTab("main")}
-          className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-xs font-bold transition-colors sm:text-[13px] ${
-            tab === "main"
-              ? "bg-accent text-accent-ink shadow-sm"
-              : "text-muted hover:bg-surface-2 hover:text-ink"
-          }`}
-        >
-          <ShoppingCart size={16} />
-          <span>الرئيسية</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "more"}
-          aria-controls="pos-panel-more"
-          id="pos-tab-more"
-          onClick={() => setTab("more")}
-          className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-xs font-bold transition-colors sm:text-[13px] ${
-            tab === "more"
-              ? "bg-accent text-accent-ink shadow-sm"
-              : "text-muted hover:bg-surface-2 hover:text-ink"
-          }`}
-        >
-          <Layers size={16} />
-          <span>الورديات والأخرى{parked.length > 0 ? ` (${parked.length})` : ""}</span>
-        </button>
-      </div>
-
       <ErrorList errors={errors} />
 
-      {tab === "main" && (
-        <div role="tabpanel" id="pos-panel-main" aria-labelledby="pos-tab-main" className="space-y-4">
       {!activeShift ? (
         <Panel title="فتح وردية نقطة بيع جديدة" icon={<Store size={17} className="text-blue-mid" />} bodyClass="p-5 space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -622,67 +373,60 @@ export function PosManager() {
           <Btn variant="primary" onClick={handleOpenShift}><Store size={16} /> فتح الوردية والبدء بالبيع</Btn>
         </Panel>
       ) : (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1.65fr_1fr]">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.35fr_1fr]">
           {/* الأصناف */}
-          <Panel title={`الأصناف (${filteredItems.length})`} icon={<Search size={15} className="text-blue-mid" />} bodyClass="p-2.5 sm:p-3 space-y-2.5">
-            <div className="space-y-2">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && handleBarcodeSubmit(query)}
-                  placeholder="بحث أو باركود…" aria-label="بحث أو باركود" className={`${inputCls} h-9 flex-1`} autoFocus />
-                <VoiceInputButton
-                  onText={handleVoiceCommand}
-                  title="بحث أو إضافة بالصوت"
-                />
-                <button type="button" onClick={() => setShowScanner(true)} title="مسح الباركود" aria-label="مسح الباركود"
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-surface hover:bg-surface-2"><ScanBarcode size={16} /></button>
-                <button type="button" onClick={() => openModal({ kind: "quick-item", initialBarcode: query.trim() })} title="إضافة صنف سريع" aria-label="إضافة صنف سريع"
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-accent text-accent-ink hover:bg-accent-hover"><Plus size={16} /></button>
-              </div>
-              <CategoryFilterChips
-                categories={categories}
-                selected={activeCatFilter}
-                onSelect={setCatFilter}
-              />
+          <Panel title="الأصناف المتاحة" icon={<Search size={16} className="text-blue-mid" />} bodyClass="p-4 space-y-3">
+            <div className="flex gap-1.5">
+              <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleBarcodeSubmit(query)}
+                placeholder="امسح الباركود أو ابحث بالاسم/الكود ثم Enter (F2)…" className={inputCls} autoFocus />
+              <button type="button" onClick={() => setShowScanner(true)} title="مسح الباركود بالكاميرا"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-navy-50"><ScanBarcode size={17} /></button>
+              <button type="button" onClick={() => openModal({ kind: "quick-item", initialBarcode: query.trim() })} title="إضافة صنف سريع"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-navy-800 text-white hover:bg-navy-700"><Plus size={17} /></button>
             </div>
 
-            <div
-              data-testid="pos-items-grid"
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (visibleLimit < filteredItems.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
-                  setRenderLimitState({ key: filterKey, limit: Math.min(filteredItems.length, visibleLimit + 80) });
-                }
-              }}
-              className="scroll-thin grid max-h-[545px] min-h-[260px] touch-pan-y grid-cols-4 content-start gap-1.5 overflow-y-auto overscroll-contain pe-0.5 sm:max-h-[580px]"
-            >
-              {visibleItems.map((it) => {
-                const avail = shiftBalances.get(it.code) ?? 0;
-                const meta = itemMeta[it.code] ?? {};
+            {categories.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                <button type="button" onClick={() => setCatFilter("")} className={`rounded-md border px-2.5 py-1 font-bold ${!catFilter ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>الكل</button>
+                {categories.map((c) => (
+                  <button key={c} type="button" onClick={() => setCatFilter(c)} className={`rounded-md border px-2.5 py-1 font-bold ${catFilter === c ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white"}`}>{c}</button>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {filteredItems.map((it) => {
+                const avail = itemWarehouseBalance(entries, items, warehouses, it.code, activeShift.warehouseId);
+                const img = itemMeta[it.code]?.imageDataUrl;
                 return (
-                  <PosItemCard
-                    key={it.code}
-                    item={it}
-                    avail={avail}
-                    priceLabel={money(it.price)}
-                    imageDataUrl={meta.imageDataUrl}
-                    onAdd={() => addToCart(it.code)}
-                    onLongPressEdit={() => setEditingItem({ item: { ...it }, meta: { ...meta } })}
-                  />
+                  <button key={it.code} disabled={avail <= 0} onClick={() => addToCart(it.code)}
+                    className="rounded-lg border border-line bg-white p-2.5 text-start transition hover:border-blue-mid hover:bg-blue-soft/30 disabled:opacity-45">
+                    {img && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={img} alt={it.name} className="mb-1.5 h-16 w-full rounded object-cover" />
+                    )}
+                    <div className="flex items-center justify-between text-[11px] text-muted">
+                      <span className="num" dir="ltr">{it.code}</span>
+                      <Badge tone={avail > it.reorder ? "green" : avail > 0 ? "amber" : "red"}>{avail}</Badge>
+                    </div>
+                    <div className="mt-1 line-clamp-2 text-xs font-bold text-navy-900">{it.name}</div>
+                    <div className="num mt-1 text-sm font-extrabold text-blue-mid">{money(it.price)}</div>
+                  </button>
                 );
               })}
               {filteredItems.length === 0 && (
                 <div className="col-span-full rounded-lg border border-dashed border-line p-8 text-center text-xs text-muted">
-                  لا توجد أصناف مطابقة.
+                  لا توجد أصناف مطابقة — اضغط Enter أو زر (+) لإضافة صنف سريع بالباركود.
                 </div>
               )}
             </div>
           </Panel>
 
           {/* السلة */}
-          <Panel title="السلة" icon={<ShoppingCart size={15} className="text-blue-mid" />}
-            actions={<Btn size="sm" variant="ghost" disabled={cart.length === 0} onClick={holdCart}><PauseCircle size={14} /> تعليق</Btn>}
-            bodyClass="p-3 space-y-2.5">
+          <Panel title="سلة البيع والدفع" icon={<ShoppingCart size={16} className="text-blue-mid" />}
+            actions={<Btn size="sm" variant="ghost" disabled={cart.length === 0} onClick={holdCart}><PauseCircle size={14} /> تعليق (F4)</Btn>}
+            bodyClass="p-4 space-y-3">
             <div className="scroll-thin max-h-72 space-y-2 overflow-y-auto">
               {cart.map((r, idx) => {
                 const it = items.find((i) => i.code === r.itemCode);
@@ -725,271 +469,111 @@ export function PosManager() {
                   </div>
                 );
               })}
-              {cart.length === 0 && <div className="rounded-lg border border-dashed border-line p-5 text-center text-xs text-muted">السلة فارغة</div>}
+              {cart.length === 0 && <div className="rounded-lg border border-dashed border-line p-6 text-center text-xs text-muted">اختر صنفاً من القائمة أو امسح الباركود لإضافته للسلة.</div>}
             </div>
 
-            <div className="grid grid-cols-2 gap-2 border-t border-line pt-2.5">
+            <div className="grid grid-cols-2 gap-2 border-t border-line pt-3">
               <Field label="التاريخ"><input type="date" value={saleDate} onChange={(e) => setSaleDate(e.target.value)} className={inputCls} /></Field>
-              <Field label="الدفع">
+              <Field label="طريقة الدفع">
                 <select value={paymentMode} onChange={(e) => {
-                  const m = e.target.value as "cash" | "credit";
+                  const m = e.target.value as "cash" | "credit" | "split";
                   setPaymentMode(m);
-                  if (m === "cash") setPaidInput("");
+                  if (m === "split") { setSplitCash(String(total)); setSplitBank("0"); setSplitCredit("0"); }
                 }} className={inputCls}>
-                  <option value="cash">نقدي</option>
-                  <option value="credit">آجل</option>
+                  <option value="cash">نقدي (مع حساب الباقي)</option>
+                  <option value="credit">آجل (ذمم عملاء)</option>
+                  <option value="split">دفع مختلط (نقد + بنك + آجل)</option>
                 </select>
               </Field>
 
-              {paymentMode === "credit" && (
-                <>
-                  <Field label="العميل" className="col-span-2">
-                    <div className="flex gap-1.5">
-                      <select value={partyId} onChange={(e) => { setPartyId(e.target.value); setOverrideLimit(false); }} className={inputCls}>
-                        <option value="">اختر العميل…</option>
-                        {activeCustomers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                      </select>
-                      <button type="button" title="إضافة عميل جديد" onClick={() => openModal({ kind: "quick-account", defaultKind: "customer" })}
-                        className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-surface-2"><UserPlus size={16} /></button>
-                    </div>
-                    {partyId && (() => {
-                      const custObj = parties.find((p) => p.id === partyId);
-                      const curBal = custBalances.get(partyId) ?? 0;
-                      const creditAmt = round2(Math.max(0, total - Math.max(0, Number(paidInput) || 0)));
-                      const isOver = Boolean(custObj?.limit && custObj.limit > 0 && curBal + creditAmt > custObj.limit);
-                      return (
-                        <div className={`mt-1.5 rounded-md px-2 py-1 text-[11px] font-semibold ${isOver ? "bg-bad-soft text-bad" : "bg-blue-soft/60 text-blue-mid"}`}>
-                          <div>الرصيد: {money(curBal)}{custObj?.limit ? ` · السقف: ${money(custObj.limit)}` : ""}</div>
-                          {isOver && (
-                            <label className="mt-1 flex cursor-pointer items-center gap-1.5 text-ink">
-                              <input type="checkbox" checked={overrideLimit} onChange={(e) => setOverrideLimit(e.target.checked)} />
-                              تجاوز السقف
-                            </label>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </Field>
-                  <Field label={`المدفوع (${baseSym})`} className="col-span-2">
-                    <input
-                      type="number"
-                      min="0"
-                      max={total}
-                      step="any"
-                      value={paidInput}
-                      onChange={(e) => setPaidInput(e.target.value)}
-                      placeholder="0"
-                      className={`${inputCls} num font-bold`}
-                    />
-                  </Field>
-                </>
+              {(paymentMode === "credit" || paymentMode === "split") && (
+                <Field label="العميل" className="col-span-2">
+                  <div className="flex gap-1.5">
+                    <select value={partyId} onChange={(e) => setPartyId(e.target.value)} className={inputCls}>
+                      <option value="">اختر العميل…</option>
+                      {activeCustomers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                    <button type="button" title="إضافة عميل جديد" onClick={() => openModal({ kind: "quick-account", defaultKind: "customer" })}
+                      className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-navy-50"><UserPlus size={16} /></button>
+                  </div>
+                </Field>
               )}
 
-              <Field label={`خصم (${baseSym})`}><input type="number" min="0" step="any" value={discount} onChange={(e) => setDiscount(e.target.value)} className={`${inputCls} num`} /></Field>
+              <Field label={`خصم إضافي (${baseSym})`}><input type="number" min="0" step="any" value={discount} onChange={(e) => setDiscount(e.target.value)} className={`${inputCls} num`} /></Field>
               <Field label="ضريبة %"><input type="number" min="0" max="100" step="any" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} className={`${inputCls} num`} /></Field>
             </div>
 
-            <div className="space-y-1 rounded-lg bg-navy-50/70 p-2.5 text-sm">
-              {(discVal + lineDiscTotal) > 0 && <div className="flex justify-between text-xs text-bad"><span>الخصم:</span><b className="num">−{money(discVal + lineDiscTotal)}</b></div>}
-              {taxAmount > 0 && <div className="flex justify-between text-xs text-muted"><span>ضريبة ({taxPct}%):</span><b className="num">{money(taxAmount)}</b></div>}
-              <div className="flex justify-between text-base font-extrabold text-navy-900">
-                <span>الإجمالي</span><span className="num">{money(total)}</span>
+            {paymentMode === "cash" && (
+              <div className="grid grid-cols-2 gap-2 rounded-lg border border-emerald-200 bg-ok-soft/40 p-2.5 text-xs">
+                <Field label={`المدفوع من العميل (${baseSym})`}>
+                  <input type="number" min="0" step="any" value={paidInput} placeholder={String(total)} onChange={(e) => setPaidInput(e.target.value)} className={`${inputCls} num font-bold`} />
+                </Field>
+                <div className="flex flex-col justify-end">
+                  <span className="text-[11px] font-bold text-muted">الباقي للعميل</span>
+                  <div className={`num text-base font-extrabold ${changeDue < 0 ? "text-bad" : "text-ok"}`}>{money(changeDue)}</div>
+                </div>
               </div>
-              {paymentMode === "credit" && (() => {
-                const paidVal = round2(Math.max(0, Number(paidInput) || 0));
-                const remVal = round2(Math.max(0, total - paidVal));
-                return (
-                  <>
-                    <div className="flex justify-between border-t border-line pt-1 text-xs font-bold text-ok">
-                      <span>المدفوع</span><span className="num">{money(paidVal)}</span>
-                    </div>
-                    <div className={`flex justify-between text-xs font-extrabold ${remVal > 0 ? "text-bad" : "text-ok"}`}>
-                      <span>المتبقي</span><span className="num">{money(remVal)}</span>
-                    </div>
-                  </>
-                );
-              })()}
+            )}
+
+            {paymentMode === "split" && (
+              <div className="space-y-2 rounded-lg border border-blue-200 bg-blue-soft/40 p-2.5 text-xs">
+                <div className="grid grid-cols-3 gap-1.5">
+                  <Field label="نقداً"><input type="number" min="0" step="any" value={splitCash} onChange={(e) => setSplitCash(e.target.value)} className={`${inputCls} num`} /></Field>
+                  <Field label="بنك / شبكة"><input type="number" min="0" step="any" value={splitBank} onChange={(e) => setSplitBank(e.target.value)} className={`${inputCls} num`} /></Field>
+                  <Field label="آجل"><input type="number" min="0" step="any" value={splitCredit} onChange={(e) => setSplitCredit(e.target.value)} className={`${inputCls} num`} /></Field>
+                </div>
+                {Number(splitBank) > 0 && (
+                  <Field label="حساب البنك / الشبكة">
+                    <select value={splitBankAcc} onChange={(e) => setSplitBankAcc(e.target.value)} className={inputCls}>
+                      {(bankAccounts.length ? bankAccounts : baseCashAccounts).map((b) => <option key={b.code} value={b.code}>{b.code} – {b.name}</option>)}
+                    </select>
+                  </Field>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1 rounded-lg bg-navy-50/70 p-3 text-sm">
+              <div className="flex justify-between"><span>المجموع الفرعي:</span><b className="num">{money(subtotal)}</b></div>
+              {(discVal + lineDiscTotal) > 0 && <div className="flex justify-between text-bad"><span>إجمالي الخصم:</span><b className="num">−{money(discVal + lineDiscTotal)}</b></div>}
+              {taxAmount > 0 && <div className="flex justify-between text-muted"><span>ضريبة ({taxPct}%):</span><b className="num">{money(taxAmount)}</b></div>}
+              <div className="flex justify-between border-t border-line pt-1.5 text-base font-extrabold text-navy-900">
+                <span>الإجمالي المطلوب:</span><span className="num">{money(total)}</span>
+              </div>
             </div>
 
             <Btn variant="success" size="lg" className="w-full" disabled={cart.length === 0} onClick={handleCheckout}>
-              <Receipt size={17} /> إتمام البيع
+              <Receipt size={17} /> إتمام البيع وترحيل الفاتورة (F9)
             </Btn>
           </Panel>
         </div>
       )}
 
-      {/* الحركة اليومية للمبيعات النقدية ومداخيل الصناديق */}
-      <DailyCashLogPanel
-        entries={entries}
-        accounts={accounts}
-        items={items}
-        itemMeta={itemMeta}
-        categoryFundMap={categoryFundMap}
-        categories={categories}
-        baseCurrency={company.baseCurrency}
-        money={money}
-        onOpenEntry={(entryId) => openModal({ kind: "entry", id: entryId })}
-      />
-        </div>
-      )}
-
-      {tab === "more" && (
-        <div role="tabpanel" id="pos-panel-more" aria-labelledby="pos-tab-more" className="space-y-4">
-          {/* أدوات الوردية والعمليات المساندة */}
-          <Panel
-            title={activeShift ? `إدارة الوردية والأدوات (${activeShift.id})` : "الأدوات والورديات"}
-            icon={<Layers size={16} className="text-blue-mid" />}
-            bodyClass="p-4 space-y-4"
-          >
-            {activeShift ? (
-              <>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-                  <div className="rounded-lg border border-line bg-surface-2/60 p-3">
-                    <div className="text-[11px] font-bold text-muted">العهدة</div>
-                    <div className="num mt-1 text-sm font-extrabold text-ink">{money(activeShift.openingCash)}</div>
-                  </div>
-                  <div className="rounded-lg border border-line bg-surface-2/60 p-3">
-                    <div className="text-[11px] font-bold text-muted">مبيعات نقدي</div>
-                    <div className="num mt-1 text-sm font-extrabold text-ok">{money(activeShift.cashSales)}</div>
-                  </div>
-                  <div className="rounded-lg border border-line bg-surface-2/60 p-3">
-                    <div className="text-[11px] font-bold text-muted">بنك / شبكة</div>
-                    <div className="num mt-1 text-sm font-extrabold text-blue-mid">{money(activeShift.bankSales ?? 0)}</div>
-                  </div>
-                  <div className="rounded-lg border border-line bg-surface-2/60 p-3">
-                    <div className="text-[11px] font-bold text-muted">مبيعات آجل</div>
-                    <div className="num mt-1 text-sm font-extrabold text-ink">{money(activeShift.creditSales)}</div>
-                  </div>
-                  <div className="col-span-2 rounded-lg border border-accent/30 bg-blue-soft/30 p-3 sm:col-span-1">
-                    <div className="text-[11px] font-bold text-muted">المتوقع بالصندوق</div>
-                    <div className="num mt-1 text-sm font-extrabold text-accent">{money(activeExpectedCash)}</div>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-                  <Btn size="sm" variant="outline" onClick={() => setShowNewShiftModal(true)}><Plus size={13} /> وردية إضافية</Btn>
-                  <Btn size="sm" variant="outline" onClick={() => { setMovementKind("in"); setMovementCounterAcc("1102"); setMovementAmt(""); setMovementReason(""); }}><ArrowDownCircle size={14} className="text-ok" /> تغذية الصندوق</Btn>
-                  <Btn size="sm" variant="outline" onClick={() => { setMovementKind("out"); setMovementCounterAcc("5208"); setMovementAmt(""); setMovementReason(""); }}><ArrowUpCircle size={14} className="text-bad" /> سحب نقدي</Btn>
-                  <Btn size="sm" variant="outline" onClick={() => setReportShift(activeShift)}><FileText size={14} /> تقرير X</Btn>
-                  <Btn size="sm" variant="outline" onClick={() => setShowParked(true)}><PlayCircle size={14} /> الفواتير المعلّقة ({parked.length})</Btn>
-                  {lastReceipt && <Btn size="sm" onClick={() => setReceipt(lastReceipt)}><Printer size={14} /> آخر إيصال</Btn>}
-                  <Btn size="sm" onClick={() => openModal({ kind: "return-pre", initialOp: "salesReturn" })}><RotateCcw size={14} /> مرتجع سريع</Btn>
-                  <Btn size="sm" variant="danger" onClick={() => { setCountedCash(String(activeExpectedCash)); setCloseNote(""); setClosingShift(true); }}>إغلاق الوردية</Btn>
-                </div>
-              </>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-muted">لا توجد وردية مفتوحة حالياً. افتح وردية من التبويب الرئيسي أو استخدم الأدوات السريعة أدناه.</div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Btn size="sm" variant="primary" onClick={() => setTab("main")}><Store size={14} /> فتح وردية</Btn>
-                  {parked.length > 0 && <Btn size="sm" variant="outline" onClick={() => setShowParked(true)}><PlayCircle size={14} /> الفواتير المعلّقة ({parked.length})</Btn>}
-                  {lastReceipt && <Btn size="sm" onClick={() => setReceipt(lastReceipt)}><Printer size={14} /> آخر إيصال</Btn>}
-                  <Btn size="sm" onClick={() => openModal({ kind: "return-pre", initialOp: "salesReturn" })}><RotateCcw size={14} /> مرتجع سريع</Btn>
-                </div>
-              </div>
-            )}
-          </Panel>
-
       {/* سجل الورديات */}
-      <Panel
-        title={`سجل الورديات (${filteredShifts.length})`}
-        icon={<Receipt size={16} className="text-blue-mid" />}
-      >
-        <div className="no-print flex flex-col gap-2 border-b border-line p-3 sm:flex-row sm:items-center sm:justify-between">
-          <input
-            value={shiftSearch}
-            onChange={(e) => setShiftSearch(e.target.value)}
-            placeholder="بحث بالوردية أو المسؤول…"
-            className="h-9 w-full rounded-md border border-line bg-paper px-3 text-xs sm:max-w-xs"
-          />
-          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
-            <select value={shiftStatusFilter} onChange={(e) => setShiftStatusFilter(e.target.value as "all" | "open" | "closed")} className="h-9 rounded-md border border-line bg-white px-2 text-xs">
-              <option value="all">كل الحالات</option>
-              <option value="open">مفتوحة</option>
-              <option value="closed">مغلقة</option>
-            </select>
-            <select value={shiftWhFilter} onChange={(e) => setShiftWhFilter(e.target.value)} className="h-9 rounded-md border border-line bg-white px-2 text-xs">
-              <option value="all">كل المستودعات</option>
-              {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-            </select>
-          </div>
-        </div>
-        {/* Desktop Table */}
-        <div className="hidden scroll-thin overflow-x-auto md:block">
-          <table className="w-full min-w-[880px] text-[13px]">
+      <Panel title="سجل الورديات السابقة" icon={<Receipt size={16} className="text-blue-mid" />}>
+        <div className="scroll-thin overflow-x-auto">
+          <table className="w-full min-w-[780px] text-[13px]">
             <thead className="bg-navy-50 text-xs font-bold text-navy-900">
-              <tr>
-                <th className="px-3 py-2 text-start">الوردية</th>
-                <th className="px-3 py-2 text-start">المسؤول</th>
-                <th className="px-3 py-2 text-center">الفواتير</th>
-                <th className="px-3 py-2 text-end">العهدة</th>
-                <th className="px-3 py-2 text-end">نقدي</th>
-                <th className="px-3 py-2 text-end">بنك/شبكة</th>
-                <th className="px-3 py-2 text-end">آجل</th>
-                <th className="px-3 py-2 text-end">الضريبة</th>
-                <th className="px-3 py-2 text-end">الفرق</th>
-                <th className="px-3 py-2 text-center">الحالة</th>
-                <th className="px-3 py-2 text-center">تقرير</th>
-              </tr>
+              <tr><th className="px-3 py-2 text-start">الوردية</th><th className="px-3 py-2 text-start">المسؤول</th><th className="px-3 py-2 text-center">الفواتير</th><th className="px-3 py-2 text-end">العهدة</th><th className="px-3 py-2 text-end">نقدي</th><th className="px-3 py-2 text-end">آجل</th><th className="px-3 py-2 text-end">الضريبة</th><th className="px-3 py-2 text-end">الفرق</th><th className="px-3 py-2 text-center">الحالة</th></tr>
             </thead>
             <tbody>
-              {filteredShifts.map((s) => (
+              {posShifts.map((s) => (
                 <tr key={s.id} className="border-t border-line">
                   <td className="num px-3 py-2 font-bold text-blue-mid" dir="ltr">{s.id}</td>
-                  <td className="px-3 py-2">
-                    <div className="font-semibold text-ink">{s.openedBy}</div>
-                    <div className="text-[11px] text-muted">{warehouses.find((w) => w.id === s.warehouseId)?.name ?? s.warehouseId}</div>
-                  </td>
+                  <td className="px-3 py-2">{s.openedBy}</td>
                   <td className="num px-3 py-2 text-center">{s.salesCount}</td>
                   <td className="num px-3 py-2 text-end">{money(s.openingCash)}</td>
                   <td className="num px-3 py-2 text-end text-ok">{money(s.cashSales)}</td>
-                  <td className="num px-3 py-2 text-end text-blue-mid">{money(s.bankSales ?? 0)}</td>
                   <td className="num px-3 py-2 text-end">{money(s.creditSales)}</td>
                   <td className="num px-3 py-2 text-end">{money(s.taxCollected)}</td>
                   <td className={`num px-3 py-2 text-end font-bold ${(s.variance ?? 0) === 0 ? "text-ok" : "text-bad"}`}>{s.status === "closed" ? money(s.variance ?? 0) : "—"}</td>
                   <td className="px-3 py-2 text-center"><Badge tone={s.status === "open" ? "green" : "gray"}>{s.status === "open" ? "مفتوحة" : "مغلقة"}</Badge></td>
-                  <td className="px-3 py-2 text-center">
-                    <Btn size="sm" variant="outline" onClick={() => setReportShift(s)}>
-                      <FileText size={13} /> {s.status === "closed" ? "Z" : "X"}
-                    </Btn>
-                  </td>
                 </tr>
               ))}
-              {filteredShifts.length === 0 && <tr><td colSpan={11} className="p-6 text-center text-muted">لا توجد ورديات مطابقة للبحث أو الفلاتر.</td></tr>}
+              {posShifts.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-muted">لا توجد ورديات مسجلة بعد.</td></tr>}
             </tbody>
           </table>
         </div>
-
-        {/* Mobile Stacked Cards */}
-        <div className="divide-y divide-line md:hidden">
-          {filteredShifts.map((s) => (
-            <div key={s.id} className="space-y-2 p-3 text-xs">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <span className="num font-mono font-bold text-blue-mid" dir="ltr">{s.id}</span>
-                  <div className="mt-0.5 font-bold text-ink">{s.openedBy}</div>
-                  <div className="text-[11px] text-muted">{warehouses.find((w) => w.id === s.warehouseId)?.name ?? s.warehouseId} · {s.salesCount} فواتير</div>
-                </div>
-                <Badge tone={s.status === "open" ? "green" : "gray"}>{s.status === "open" ? "مفتوحة" : "مغلقة"}</Badge>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-paper p-2 text-[11px]">
-                <div><div className="text-muted">نقدي</div><b className="num text-ok">{money(s.cashSales)}</b></div>
-                <div><div className="text-muted">بنك</div><b className="num text-blue-mid">{money(s.bankSales ?? 0)}</b></div>
-                <div><div className="text-muted">آجل</div><b className="num">{money(s.creditSales)}</b></div>
-              </div>
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-muted">الفرق: <b className={`num ${(s.variance ?? 0) === 0 ? "text-ok" : "text-bad"}`}>{s.status === "closed" ? money(s.variance ?? 0) : "—"}</b></span>
-                <Btn size="sm" variant="outline" onClick={() => setReportShift(s)}>
-                  <FileText size={13} /> {s.status === "closed" ? "تقرير Z" : "تقرير X"}
-                </Btn>
-              </div>
-            </div>
-          ))}
-          {filteredShifts.length === 0 && <div className="p-6 text-center text-xs text-muted">لا توجد ورديات مطابقة.</div>}
-        </div>
       </Panel>
-        </div>
-      )}
 
       {/* الفواتير المعلّقة */}
       {showParked && (
@@ -1012,83 +596,20 @@ export function PosManager() {
         </Modal>
       )}
 
-      {/* فتح وردية إضافية */}
-      {showNewShiftModal && (
-        <Modal title="فتح وردية إضافية" size="sm" onClose={() => setShowNewShiftModal(false)}
-          footer={<><Btn onClick={() => setShowNewShiftModal(false)}>إلغاء</Btn><Btn variant="primary" onClick={handleOpenShift}>فتح الوردية</Btn></>}>
-          <div className="space-y-3">
-            <Field label="مستودع البيع">
-              <select value={shiftWh} onChange={(e) => setShiftWh(e.target.value)} className={inputCls}>
-                {activeWarehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-              </select>
-            </Field>
-            <Field label={`صندوق النقدية (${baseSym})`}>
-              <select value={shiftCashAcc} onChange={(e) => setShiftCashAcc(e.target.value)} className={inputCls}>
-                {baseCashAccounts.map((a) => <option key={a.code} value={a.code}>{a.code} – {a.name}</option>)}
-              </select>
-            </Field>
-            <Field label={`عهدة بداية الوردية (${baseSym})`}>
-              <input type="number" min="0" step="any" value={openingCash} onChange={(e) => setOpeningCash(e.target.value)} className={`${inputCls} num`} />
-            </Field>
-          </div>
-        </Modal>
-      )}
-
-      {/* حركة تغذية / سحب نقدي للوردية */}
-      {movementKind && activeShift && (
-        <Modal
-          title={movementKind === "in" ? "تغذية نقدية للصندوق" : "سحب نقدي من الصندوق"}
-          subtitle={`وردية ${activeShift.id} — يُرحّل قيد متوازن تلقائياً`}
-          size="sm"
-          onClose={() => setMovementKind(null)}
-          footer={<><Btn onClick={() => setMovementKind(null)}>إلغاء</Btn><Btn variant={movementKind === "in" ? "success" : "danger"} onClick={handleSaveMovement}>تسجيل وترحيل</Btn></>}
-        >
-          <div className="space-y-3 text-xs">
-            <Field label={`المبلغ (${baseSym})`}>
-              <input type="number" min="0" step="any" value={movementAmt} onChange={(e) => setMovementAmt(e.target.value)} className={`${inputCls} num font-bold`} autoFocus />
-            </Field>
-            <Field label="الحساب المقابل">
-              <select value={movementCounterAcc} onChange={(e) => setMovementCounterAcc(e.target.value)} className={inputCls}>
-                {leafAccounts.filter((a) => a.code !== activeShift.cashAccount).map((a) => (
-                  <option key={a.code} value={a.code}>{a.code} – {a.name}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="السبب / البيان">
-              <input value={movementReason} onChange={(e) => setMovementReason(e.target.value)} placeholder={movementKind === "in" ? "مثال: توفير فكة" : "مثال: توريد للخزنة الرئيسية"} className={inputCls} />
-            </Field>
-          </div>
-        </Modal>
-      )}
-
       {/* إغلاق الوردية */}
-      {closingShift && activeShift && (() => {
-        const expected = activeExpectedCash;
-        const countedNum = Number(countedCash) || 0;
-        const liveVar = round2(countedNum - expected);
-        return (
-          <Modal title={`إغلاق وردية ${activeShift.id}`} onClose={() => setClosingShift(false)} size="sm"
-            footer={<><Btn onClick={() => setClosingShift(false)}>إلغاء</Btn><Btn variant="danger" onClick={handleCloseShift}>تأكيد الإغلاق</Btn></>}>
-            <div className="space-y-3 text-sm">
-              <div className="space-y-1 rounded-lg border border-line bg-navy-50/60 p-3 text-xs">
-                <div className="flex justify-between"><span>عهدة البداية:</span><b className="num">{money(activeShift.openingCash)}</b></div>
-                <div className="flex justify-between"><span>+ المبيعات النقدية:</span><b className="num text-ok">{money(activeShift.cashSales)}</b></div>
-                {(activeShift.cashIns ?? 0) > 0 && <div className="flex justify-between"><span>+ تغذية الصندوق:</span><b className="num text-ok">{money(activeShift.cashIns ?? 0)}</b></div>}
-                {(activeShift.cashOuts ?? 0) > 0 && <div className="flex justify-between"><span>− سحوبات نقدية:</span><b className="num text-bad">{money(activeShift.cashOuts ?? 0)}</b></div>}
-                {(activeShift.cashReturns ?? 0) > 0 && <div className="flex justify-between"><span>− مرتجعات نقدية:</span><b className="num text-bad">{money(activeShift.cashReturns ?? 0)}</b></div>}
-                <div className="flex justify-between border-t border-line pt-1 text-sm"><span>النقدية المتوقعة:</span><b className="num">{money(expected)}</b></div>
-              </div>
-              <Field label={`النقدية المعدودة فعلياً (${baseSym})`}><input type="number" min="0" step="any" value={countedCash} onChange={(e) => setCountedCash(e.target.value)} className={`${inputCls} num font-bold`} /></Field>
-              <div className={`rounded-md px-3 py-1.5 text-xs font-bold ${Math.abs(liveVar) < 0.005 ? "bg-ok-soft text-ok" : "bg-bad-soft text-bad"}`}>
-                {Math.abs(liveVar) < 0.005 ? "مطابق تماماً" : `الفرق: ${money(liveVar)}`}
-              </div>
-              <Field label="ملاحظة الإغلاق (اختياري)"><input value={closeNote} onChange={(e) => setCloseNote(e.target.value)} placeholder="اختياري…" className={inputCls} /></Field>
+      {closingShift && activeShift && (
+        <Modal title={`إغلاق وردية ${activeShift.id}`} onClose={() => setClosingShift(false)} size="sm"
+          footer={<><Btn onClick={() => setClosingShift(false)}>إلغاء</Btn><Btn variant="danger" onClick={handleCloseShift}>تأكيد الإغلاق</Btn></>}>
+          <div className="space-y-3 text-sm">
+            <div className="space-y-1 rounded-lg border border-line bg-navy-50/60 p-3">
+              <div className="flex justify-between"><span>عهدة البداية:</span><b className="num">{money(activeShift.openingCash)}</b></div>
+              <div className="flex justify-between"><span>المبيعات النقدية:</span><b className="num">{money(activeShift.cashSales)}</b></div>
+              <div className="flex justify-between border-t border-line pt-1"><span>النقدية المتوقعة:</span><b className="num">{money(activeShift.openingCash + activeShift.cashSales)}</b></div>
             </div>
-          </Modal>
-        );
-      })()}
-
-      {reportShift && <ShiftReportModal shift={reportShift} onClose={() => setReportShift(null)} />}
+            <Field label={`النقدية المعدودة فعلياً (${baseSym})`}><input type="number" min="0" step="any" value={countedCash} onChange={(e) => setCountedCash(e.target.value)} className={`${inputCls} num`} /></Field>
+          </div>
+        </Modal>
+      )}
 
       {/* الإيصال الحراري المحسّن */}
       {receipt && (
@@ -1098,7 +619,7 @@ export function PosManager() {
               <Btn size="sm" onClick={() => printModal(printPrefs.paperSize !== "A4")}><Printer size={14} /> طباعة</Btn>
               <a target="_blank" rel="noopener noreferrer"
                 href={buildWhatsAppUrl(receipt.customerPhone || "", `فاتورة رقم ${receipt.entryNo}\nالعميل: ${receipt.customerName}\nالإجمالي: ${money(receipt.total)}\n${company.name}`, printPrefs.whatsappCountryCode)}
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-ok-border bg-ok-soft px-2.5 text-xs font-bold text-ok hover:bg-ok-soft">
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-200 bg-ok-soft px-2.5 text-xs font-bold text-ok hover:bg-emerald-100">
                 <Share2 size={13} /> واتساب
               </a>
             </div>
@@ -1120,14 +641,13 @@ export function PosManager() {
             {receipt.discount > 0 && <div className="flex justify-between"><span>الخصم:</span><span className="num">−{money(receipt.discount)}</span></div>}
             {receipt.taxAmount > 0 && <div className="flex justify-between"><span>ضريبة ({receipt.taxRate}%):</span><span className="num">{money(receipt.taxAmount)}</span></div>}
             <div className="flex justify-between border-t border-line pt-1 text-sm font-extrabold text-navy-900"><span>الإجمالي:</span><span className="num">{money(receipt.total)}</span></div>
-            {receipt.paymentSummary === "آجل" && (
-              <>
-                <div className="flex justify-between font-bold text-ok"><span>المدفوع:</span><span className="num">{money(receipt.paidAmount)}</span></div>
-                <div className={`flex justify-between font-bold ${(receipt.creditAmount ?? receipt.changeDue) > 0 ? "text-bad" : "text-ok"}`}>
-                  <span>المتبقي:</span><span className="num">{money(receipt.creditAmount ?? receipt.changeDue)}</span>
-                </div>
-              </>
-            )}
+            {receipt.paidAmount > 0 && <div className="flex justify-between"><span>المدفوع:</span><span className="num">{money(receipt.paidAmount)}</span></div>}
+            {receipt.changeDue > 0 && <div className="flex justify-between font-bold text-ok"><span>الباقي:</span><span className="num">{money(receipt.changeDue)}</span></div>}
+            {(receipt.cashPaid || receipt.bankPaid || receipt.creditAmount) ? (
+              <div className="rounded bg-slate-50 p-1.5 text-[10.5px] text-muted">
+                نقدي: {money(receipt.cashPaid ?? 0)} · شبكة/بنك: {money(receipt.bankPaid ?? 0)} · آجل: {money(receipt.creditAmount ?? 0)}
+              </div>
+            ) : null}
             {receipt.tlvQr && <div className="pt-2 text-center"><QrCodeImg value={receipt.tlvQr} size={116} alt="Receipt QR" /></div>}
             <div className="text-center text-[10px] text-muted">{printPrefs.invoiceFooter}</div>
           </div>
@@ -1136,24 +656,6 @@ export function PosManager() {
 
       {showScanner && (
         <BarcodeScannerModal onClose={() => setShowScanner(false)} onDetected={(raw) => { setShowScanner(false); handleBarcodeSubmit(raw); }} />
-      )}
-
-      {editingItem && (
-        <EditItemModal
-          item={editingItem.item}
-          meta={editingItem.meta}
-          onClose={() => setEditingItem(null)}
-          onSaved={(updated, _meta, allMeta) => {
-            setItemMeta(allMeta);
-            setCart((prev) => prev.map((r) => (r.itemCode === updated.code ? { ...r, name: updated.name } : r)));
-          }}
-          onCategoriesChange={(next) => {
-            setCategoryCatalog(next);
-            if (catFilter && !next.includes(catFilter) && !items.some((it) => itemMeta[it.code]?.category === catFilter)) {
-              setCatFilter("");
-            }
-          }}
-        />
       )}
     </div>
   );

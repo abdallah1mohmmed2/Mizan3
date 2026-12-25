@@ -58,11 +58,3 @@ export function plain(s: string): string {
 export function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
-
-/** يرجع تاريخ اليوم المحلي بصيغة YYYY-MM-DD دون انزياح المنطقة الزمنية لـ UTC */
-export function localISODate(date: Date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}

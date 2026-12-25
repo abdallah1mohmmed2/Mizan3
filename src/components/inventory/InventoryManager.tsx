@@ -2,24 +2,21 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive, Camera, ChevronDown, ChevronUp, Download, Edit3, Eye, EyeOff, History, Plus, Printer, RotateCcw, ScanBarcode, Sparkles, Tags, Trash2,
+  Archive, Camera, ChevronDown, ChevronUp, Download, Edit3, Eye, EyeOff, History, Plus, Printer, RotateCcw, ScanBarcode, Sparkles, Trash2,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Badge, Btn, Field, Modal, inputCls } from "@/components/ui/ui";
-import { buildStockOpeningEntry, buildTotalBalanceMap, buildWarehouseBalanceMap, itemWarehouseBalance, lowStockItems } from "@/lib/inventory";
+import { buildStockOpeningEntry, itemTotalBalance, itemWarehouseBalance, lowStockItems } from "@/lib/inventory";
 import { CURRENCIES, fmtDate, fmtMoney, localISODate } from "@/lib/format";
 import {
   exportItemsCsv, formatStockInAltUnits, generateBarcode, getEffectiveAltUnits, getItemMovements,
-  loadAllItemMeta, loadCategoryCatalog, loadUnitCatalog, saveItemMeta,
+  loadAllItemMeta, loadUnitCatalog, saveItemMeta,
   type AltUnit, type ItemExtendedMeta,
 } from "@/lib/items-pos-store";
+import { consumePendingPreAction } from "@/lib/quick-forms-store";
 import type { Item } from "@/lib/demo-data";
 import { BarcodeLabelsModal, BarcodeScannerModal } from "./BarcodeTools";
-import { CategoryManagerModal } from "./CategoryManagerModal";
-import { EditItemModal } from "./EditItemModal";
-import { LongPressCard, LongPressTableRow } from "./LongPressItemEntries";
 import { QuickUnitModal } from "./QuickUnitModal";
-import { StockVouchersSection } from "./StockVouchersSection";
 
 type Mode = "items" | "inventory";
 type ItemFilter = "all" | "low" | "out" | "loss" | "inactive";
@@ -33,26 +30,17 @@ function readImageAsDataUrl(file: File, onLoad: (url: string) => void) {
 export function InventoryManager({ mode }: { mode: Mode }) {
   const {
     activeCompanyId, items, warehouses, entries, company,
-    addItem, updateItem, addWarehouse, openModal, toast, storageReady, storageError,
+    addItem, updateItem, addWarehouse, submitEntry, openModal, toast, storageReady, storageError,
   } = useApp();
 
   const [itemMeta, setItemMeta] = useState<Record<string, ItemExtendedMeta>>(() => loadAllItemMeta(activeCompanyId));
   const [unitCatalog, setUnitCatalog] = useState<string[]>(() => loadUnitCatalog(activeCompanyId));
-  const [categoryCatalog, setCategoryCatalog] = useState<string[]>(() => loadCategoryCatalog(activeCompanyId));
   useEffect(() => {
-    const sync = () => {
+    const t = window.setTimeout(() => {
       setItemMeta(loadAllItemMeta(activeCompanyId));
       setUnitCatalog(loadUnitCatalog(activeCompanyId));
-      setCategoryCatalog(loadCategoryCatalog(activeCompanyId));
-    };
-    const t = window.setTimeout(sync, 0);
-    window.addEventListener("mizan-categories-updated", sync);
-    window.addEventListener("mizan-item-meta-updated", sync);
-    return () => {
-      window.clearTimeout(t);
-      window.removeEventListener("mizan-categories-updated", sync);
-      window.removeEventListener("mizan-item-meta-updated", sync);
-    };
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [activeCompanyId]);
 
   const activeWh = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
@@ -61,7 +49,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
   const [code, setCode] = useState("");
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
-  const [category, setCategory] = useState(() => loadCategoryCatalog(activeCompanyId)[0] ?? "عام");
+  const [category, setCategory] = useState("");
   const [unit, setUnit] = useState("قطعة");
   const [cost, setCost] = useState("0");
   const [price, setPrice] = useState("0");
@@ -80,22 +68,40 @@ export function InventoryManager({ mode }: { mode: Mode }) {
   // Inventory tab state
   const [warehouseName, setWarehouseName] = useState("");
   const [warehouseLocation, setWarehouseLocation] = useState("");
+  const [stockItemCode, setStockItemCode] = useState("");
+  const [stockUnit, setStockUnit] = useState("");
+  const [stockQty, setStockQty] = useState("1");
+  const [stockAction, setStockAction] = useState<"stockIn" | "stockOut">("stockIn");
+  const [stockWarehouseId, setStockWarehouseId] = useState(activeWh[0]?.id ?? "");
+  const [transferFrom, setTransferFrom] = useState(activeWh[0]?.id ?? "");
+  const [transferTo, setTransferTo] = useState(activeWh[1]?.id ?? activeWh[0]?.id ?? "");
+  const [transferQty, setTransferQty] = useState("1");
+
+  // Consume pre-action stock voucher if navigated from Quick Forms
+  useEffect(() => {
+    const pre = consumePendingPreAction<{ kind?: "stockIn" | "stockOut" | "transfer"; warehouseId?: string; toWarehouseId?: string }>("stock-voucher");
+    if (!pre) return;
+    window.setTimeout(() => {
+      if (pre.kind === "stockIn" || pre.kind === "stockOut") setStockAction(pre.kind);
+      if (pre.warehouseId) { setStockWarehouseId(pre.warehouseId); setTransferFrom(pre.warehouseId); }
+      if (pre.toWarehouseId) setTransferTo(pre.toWarehouseId);
+    }, 0);
+  }, []);
 
   // Filters & Modals
   const [search, setSearch] = useState("");
   const [itemFilter, setItemFilter] = useState<ItemFilter>("all");
   const [catFilter, setCatFilter] = useState("");
-  const [showScanner, setShowScanner] = useState<"add" | "search" | null>(null);
+  const [showScanner, setShowScanner] = useState<"add" | "edit" | "search" | null>(null);
   const [showLabels, setShowLabels] = useState(false);
   const [movementItem, setMovementItem] = useState<Item | null>(null);
   const [movementWh, setMovementWh] = useState("");
   const [editing, setEditing] = useState<{ item: Item; meta: ItemExtendedMeta } | null>(null);
-  const [unitModal, setUnitModal] = useState<{ initialUnit?: AltUnit; editingIndex?: number } | null>(null);
-  const [showCatManager, setShowCatManager] = useState(false);
+  const [unitModal, setUnitModal] = useState<{ target: "add" | "edit"; initialUnit?: AltUnit; editingIndex?: number } | null>(null);
 
   // Show/Hide toggles for the Quick Add-Item Form (non-essential sections hidden by default)
   const [showAddForm, setShowAddForm] = useState(mode === "items");
-  const [secIdentity, setSecIdentity] = useState(false); // الرمز + الصورة
+  const [secIdentity, setSecIdentity] = useState(false); // الرمز + القسم + الصورة
   const [secPrices, setSecPrices] = useState(false);     // سعر الجملة + الحد الأدنى
   const [secOpening, setSecOpening] = useState(false);   // الرصيد الافتتاحي + المستودع + حد الطلب
   const [secShelf, setSecShelf] = useState(false);       // الرف + الدفعة + الصلاحية
@@ -107,28 +113,15 @@ export function InventoryManager({ mode }: { mode: Mode }) {
   };
 
   const categories = useMemo(
-    () => Array.from(new Set([...categoryCatalog, ...items.map((i) => itemMeta[i.code]?.category).filter(Boolean)])) as string[],
-    [categoryCatalog, items, itemMeta],
+    () => Array.from(new Set(items.map((i) => itemMeta[i.code]?.category).filter(Boolean))) as string[],
+    [items, itemMeta],
   );
 
   const balancesMap = useMemo(() => {
-    const totals = buildTotalBalanceMap(entries, items, warehouses);
     const map: Record<string, number> = {};
-    for (const [code, bal] of totals) map[code] = bal;
+    for (const it of items) map[it.code] = itemTotalBalance(entries, items, warehouses, it.code);
     return map;
   }, [entries, items, warehouses]);
-
-  const whBalancesMaps = useMemo(() => {
-    const maps: Record<string, Map<string, number>> = {};
-    if (mode === "inventory") {
-      for (const w of activeWh) maps[w.id] = buildWarehouseBalanceMap(entries, items, warehouses, w.id);
-    }
-    return maps;
-  }, [activeWh, entries, items, mode, warehouses]);
-
-  const [visibleState, setVisibleState] = useState<{ key: string; limit: number }>({ key: "", limit: 60 });
-  const invFilterKey = `${search}|${itemFilter}|${catFilter}`;
-  const visibleLimit = visibleState.key === invFilterKey ? visibleState.limit : 60;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -147,10 +140,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
     });
   }, [items, search, itemFilter, catFilter, balancesMap, itemMeta]);
 
-  const visibleFiltered = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
-  const remainingCount = Math.max(0, filtered.length - visibleFiltered.length);
-
-  const lowStock = useMemo(() => lowStockItems(entries, items, warehouses), [entries, items, warehouses]);
+  const lowStock = lowStockItems(entries, items, warehouses);
 
   const saveItem = () => {
     const openingQuantity = Number(opening);
@@ -176,9 +166,8 @@ export function InventoryManager({ mode }: { mode: Mode }) {
     }, openingEntry);
     if (!result.ok) { toast("error", "تعذر حفظ الصنف", result.error); return; }
 
-    const chosenCategory = category.trim() || categoryCatalog[0] || "عام";
     const nextMeta = saveItemMeta(activeCompanyId, cleanCode, {
-      category: chosenCategory,
+      category: category.trim() || undefined,
       wholesalePrice: wholesalePrice ? Number(wholesalePrice) : undefined,
       minPrice: minPrice ? Number(minPrice) : undefined,
       shelfLocation: shelfLocation.trim() || undefined,
@@ -191,6 +180,31 @@ export function InventoryManager({ mode }: { mode: Mode }) {
     toast("success", "تمت إضافة الصنف", openingQuantity > 0 ? `${name} — رُحّل رصيده الافتتاحي في ${targetWh?.name}` : name);
     setCode(""); setBarcode(""); setName(""); setCost("0"); setPrice("0"); setWholesalePrice(""); setMinPrice("");
     setShelfLocation(""); setBatchNo(""); setExpiryDate(""); setImageDataUrl(""); setOpening("0"); setReorder("0"); setAltUnits([]);
+  };
+
+  const saveEdit = () => {
+    if (!editing) return;
+    const cleanAltUnits = (editing.meta.altUnits ?? []).filter((u) => u.name.trim() && u.factor > 0);
+    const res = updateItem(editing.item.code, {
+      code: editing.item.code,
+      barcode: editing.item.barcode,
+      name: editing.item.name,
+      unit: editing.item.unit,
+      cost: Number(editing.item.cost) || 0,
+      price: Number(editing.item.price) || 0,
+      stock: editing.item.stock,
+      reorder: Number(editing.item.reorder) || 0,
+      active: editing.item.active,
+      altUnits: cleanAltUnits,
+    });
+    if (!res.ok) { toast("error", "تعذر تعديل الصنف", res.error); return; }
+    const nextMeta = saveItemMeta(activeCompanyId, editing.item.code, {
+      ...editing.meta,
+      altUnits: cleanAltUnits,
+    });
+    setItemMeta(nextMeta);
+    toast("success", "تم تحديث بيانات الصنف", editing.item.name);
+    setEditing(null);
   };
 
   const toggleActive = (it: Item) => {
@@ -212,6 +226,76 @@ export function InventoryManager({ mode }: { mode: Mode }) {
     a.download = `mizan-items-${localISODate()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const selectedStockItem = items.find((candidate) => candidate.code === stockItemCode);
+  const selectedStockAltUnits = getEffectiveAltUnits(selectedStockItem, selectedStockItem ? itemMeta[selectedStockItem.code] : undefined);
+  const selectedStockAlt = selectedStockAltUnits.find((u) => u.name === stockUnit);
+  const stockUnitFactor = selectedStockAlt ? selectedStockAlt.factor : 1;
+
+  const saveStockAdjustment = () => {
+    const item = selectedStockItem;
+    const displayQuantity = Number(stockQty);
+    const quantity = Math.round(displayQuantity * stockUnitFactor * 1000) / 1000;
+    if (!item || !Number.isFinite(displayQuantity) || displayQuantity <= 0 || item.cost <= 0 || !activeWh.some((w) => w.id === stockWarehouseId)) {
+      toast("error", "بيانات التسوية غير مكتملة", "اختر الصنف والمستودع وأدخل كمية موجبة وتأكد من وجود تكلفة للوحدة."); return;
+    }
+    const available = itemWarehouseBalance(entries, items, warehouses, item.code, stockWarehouseId);
+    if (stockAction === "stockOut" && quantity > available) {
+      toast("error", "لا يمكن صرف الكمية", "كمية التسوية أكبر من الرصيد المتاح في المستودع."); return;
+    }
+    const value = Math.round(quantity * item.cost * 100) / 100;
+    const lines = stockAction === "stockIn"
+      ? [{ acc: "1131", dr: value, cr: 0 }, { acc: "4202", dr: 0, cr: value }]
+      : [{ acc: "5210", dr: value, cr: 0 }, { acc: "1131", dr: 0, cr: value }];
+    const result = submitEntry({
+      date: localISODate(),
+      desc: (stockAction === "stockIn" ? "زيادة مخزون" : "نقص مخزون") + " – " + item.name + (selectedStockAlt ? ` (${displayQuantity} ${selectedStockAlt.name})` : ""),
+      type: "adjustment", cur: company.baseCurrency, rate: 1, lines, auto: true,
+      document: {
+        kind: stockAction, partyId: "", partyName: "تسوية مخزون", paidAmount: 0, dueAmount: 0,
+        warehouseId: stockWarehouseId,
+        lines: [{
+          itemCode: item.code, itemName: item.name, unit: item.unit, quantity, unitPrice: item.cost, lineTotal: value, costTotal: value,
+          ...(selectedStockAlt ? { displayUnit: selectedStockAlt.name, unitFactor: stockUnitFactor, displayQty: displayQuantity } : {}),
+        }],
+      },
+    }, "post");
+    if (!result.ok) { toast("error", "تعذر ترحيل التسوية", result.errors[0]); return; }
+    toast("success", "تم ترحيل تسوية المخزون", result.entry?.no);
+    setStockQty("1");
+  };
+
+  const saveTransfer = () => {
+    const item = selectedStockItem;
+    const displayQuantity = Number(transferQty);
+    const quantity = Math.round(displayQuantity * stockUnitFactor * 1000) / 1000;
+    const sourceWarehouse = activeWh.find((w) => w.id === transferFrom);
+    const destinationWarehouse = activeWh.find((w) => w.id === transferTo);
+    if (!item || !Number.isFinite(displayQuantity) || displayQuantity <= 0 || item.cost <= 0 || !sourceWarehouse || !destinationWarehouse || transferFrom === transferTo) {
+      toast("error", "بيانات التحويل غير مكتملة", "اختر صنفاً بتكلفة ومستودعين نشطين ومختلفين وكمية موجبة."); return;
+    }
+    const available = itemWarehouseBalance(entries, items, warehouses, item.code, sourceWarehouse.id);
+    if (quantity > available) { toast("error", "الرصيد غير كافٍ", "كمية التحويل أكبر من رصيد المستودع المصدر."); return; }
+    const value = Math.round(quantity * item.cost * 100) / 100;
+    const result = submitEntry({
+      date: localISODate(),
+      desc: "تحويل مخزون – " + item.name + (selectedStockAlt ? ` (${displayQuantity} ${selectedStockAlt.name})` : ""),
+      type: "transfer", cur: company.baseCurrency, rate: 1,
+      lines: [{ acc: "1131", dr: value, cr: 0, memo: "إلى مستودع آخر" }, { acc: "1131", dr: 0, cr: value, memo: "من المستودع المصدر" }],
+      auto: true,
+      document: {
+        kind: "transfer", partyId: "", partyName: "تحويل داخلي", paidAmount: 0, dueAmount: 0,
+        fromWarehouseId: transferFrom, toWarehouseId: transferTo,
+        lines: [{
+          itemCode: item.code, itemName: item.name, unit: item.unit, quantity, unitPrice: item.cost, lineTotal: value, costTotal: value,
+          ...(selectedStockAlt ? { displayUnit: selectedStockAlt.name, unitFactor: stockUnitFactor, displayQty: displayQuantity } : {}),
+        }],
+      },
+    }, "post");
+    if (!result.ok) { toast("error", "تعذر ترحيل التحويل", result.errors[0]); return; }
+    toast("success", "تم تحويل المخزون", result.entry?.no);
+    setTransferQty("1");
   };
 
   const saveWarehouse = () => {
@@ -249,24 +333,44 @@ export function InventoryManager({ mode }: { mode: Mode }) {
             <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">عدد المستودعات</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{activeWh.length}</div></div>
             <div className="rounded-xl border border-line bg-white p-4"><div className="text-xs text-muted">أصناف عند حد إعادة الطلب أو أقل</div><div className="mt-1 text-2xl font-extrabold text-navy-900">{lowStock.length}</div></div>
           </div>
-          <StockVouchersSection itemMeta={itemMeta} />
-          <section className="rounded-xl border border-line bg-white p-4 space-y-3">
-            <h2 className="font-bold text-navy-900">إدارة المستودعات ({warehouses.length})</h2>
+          <section className="rounded-xl border border-line bg-white p-4">
+            <h2 className="mb-3 font-bold text-navy-900">تسوية الجرد وزيادة / نقص المخزون</h2>
+            <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${selectedStockAltUnits.length > 0 ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
+              <select value={stockItemCode} onChange={(e) => { setStockItemCode(e.target.value); setStockUnit(""); }} className={inputCls}><option value="">اختر الصنف</option>{items.filter((i) => i.active !== false).map((i) => <option key={i.code} value={i.code}>{i.name}</option>)}</select>
+              <select value={stockWarehouseId} onChange={(e) => setStockWarehouseId(e.target.value)} className={inputCls}><option value="">اختر المستودع</option>{activeWh.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
+              <select value={stockAction} onChange={(e) => setStockAction(e.target.value as "stockIn" | "stockOut")} className={inputCls}><option value="stockIn">زيادة مخزون / جرد زائد</option><option value="stockOut">نقص مخزون / تالف</option></select>
+              {selectedStockAltUnits.length > 0 && selectedStockItem && (
+                <select value={stockUnit} onChange={(e) => setStockUnit(e.target.value)} className={inputCls} aria-label="وحدة القياس للتسوية">
+                  <option value="">{selectedStockItem.unit} (أساسية)</option>
+                  {selectedStockAltUnits.map((u) => <option key={u.name} value={u.name}>{u.name} (×{u.factor})</option>)}
+                </select>
+              )}
+              <input type="number" min="0.001" step="any" value={stockQty} onChange={(e) => setStockQty(e.target.value)} className={inputCls} placeholder="الكمية" />
+            </div>
+            <Btn variant="primary" className="mt-3" onClick={saveStockAdjustment}>ترحيل التسوية بقيد محاسبي</Btn>
+          </section>
+          <section className="rounded-xl border border-line bg-white p-4">
+            <h2 className="mb-3 font-bold text-navy-900">تحويل بين المستودعات</h2>
+            <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${selectedStockAltUnits.length > 0 ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
+              <select value={stockItemCode} onChange={(e) => { setStockItemCode(e.target.value); setStockUnit(""); }} className={inputCls}><option value="">اختر الصنف</option>{items.filter((i) => i.active !== false).map((i) => <option key={i.code} value={i.code}>{i.name}</option>)}</select>
+              <select value={transferFrom} onChange={(e) => setTransferFrom(e.target.value)} className={inputCls}><option value="">من مستودع</option>{activeWh.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
+              <select value={transferTo} onChange={(e) => setTransferTo(e.target.value)} className={inputCls}><option value="">إلى مستودع</option>{activeWh.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
+              {selectedStockAltUnits.length > 0 && selectedStockItem && (
+                <select value={stockUnit} onChange={(e) => setStockUnit(e.target.value)} className={inputCls} aria-label="وحدة القياس للتحويل">
+                  <option value="">{selectedStockItem.unit} (أساسية)</option>
+                  {selectedStockAltUnits.map((u) => <option key={u.name} value={u.name}>{u.name} (×{u.factor})</option>)}
+                </select>
+              )}
+              <input type="number" min="0.001" step="any" value={transferQty} onChange={(e) => setTransferQty(e.target.value)} className={inputCls} placeholder="الكمية" />
+            </div>
+            <Btn variant="primary" className="mt-3" onClick={saveTransfer}>ترحيل التحويل</Btn>
+          </section>
+          <section className="rounded-xl border border-line bg-white p-4">
+            <h2 className="mb-3 font-bold text-navy-900">إضافة مستودع</h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_auto]">
               <input value={warehouseName} onChange={(e) => setWarehouseName(e.target.value)} placeholder="اسم المستودع" className={inputCls} />
               <input value={warehouseLocation} onChange={(e) => setWarehouseLocation(e.target.value)} placeholder="الموقع (اختياري)" className={inputCls} />
               <Btn variant="primary" onClick={saveWarehouse}>إضافة المستودع</Btn>
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {warehouses.map((w) => (
-                <div key={w.id} className="flex items-center justify-between rounded-lg border border-line bg-paper/50 px-3 py-2 text-xs">
-                  <div>
-                    <div className="font-bold text-navy-900">{w.name}</div>
-                    <div className="text-[11px] text-muted">{w.location || w.id}</div>
-                  </div>
-                  <Badge tone={w.active ? "green" : "red"}>{w.active ? "نشط" : "معطّل"}</Badge>
-                </div>
-              ))}
             </div>
           </section>
         </>
@@ -283,7 +387,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
           </button>
           {showAddForm && (
             <button type="button" onClick={toggleAllOptional}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-surface-2">
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-navy-50">
               {allOptionalOpen ? <><EyeOff size={14} /> إخفاء الحقول الإضافية</> : <><Eye size={14} /> إظهار كل الحقول</>}
             </button>
           )}
@@ -292,30 +396,9 @@ export function InventoryManager({ mode }: { mode: Mode }) {
         {showAddForm && (
           <div className="mt-3 space-y-3">
             {/* الحقول الأساسية السريعة (دائمة الظهور) */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1.2fr_.8fr_.8fr_.8fr]">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1.5fr_1.3fr_.8fr_.9fr_.9fr]">
               <Field label="اسم الصنف *">
                 <input value={name} onChange={(e) => setName(e.target.value)} placeholder="مثال: سكر الأسرة 5 كجم" className={inputCls} />
-              </Field>
-              <Field label="الفئة *">
-                <div className="flex gap-1">
-                  <select
-                    value={categoryCatalog.includes(category) ? category : (categoryCatalog[0] ?? "عام")}
-                    onChange={(e) => setCategory(e.target.value)}
-                    aria-label="فئة الصنف"
-                    className={inputCls}
-                  >
-                    {categoryCatalog.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                  <button
-                    type="button"
-                    title="إدارة الفئات"
-                    aria-label="إدارة الفئات"
-                    onClick={() => setShowCatManager(true)}
-                    className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2"
-                  >
-                    <Tags size={15} />
-                  </button>
-                </div>
               </Field>
               <Field label="الباركود (اختياري)">
                 <div className="flex gap-1">
@@ -323,7 +406,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                   <button type="button" title="توليد باركود EAN-13" onClick={() => setBarcode(generateBarcode(items.map((i) => i.barcode)))}
                     className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-blue-mid hover:bg-blue-soft"><Sparkles size={15} /></button>
                   <button type="button" title="مسح بالكاميرا" onClick={() => setShowScanner("add")}
-                    className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-surface-2"><ScanBarcode size={15} /></button>
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white text-navy-800 hover:bg-navy-50"><ScanBarcode size={15} /></button>
                 </div>
               </Field>
               <Field label="الوحدة الأساسية">
@@ -337,7 +420,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
             {/* أزرار إظهار وإخفاء الأقسام غير الضرورية */}
             <div className="flex flex-wrap items-center gap-1.5 border-t border-line pt-2.5 text-xs">
               {([
-                [secIdentity, () => setSecIdentity((v) => !v), "الرمز والصورة", Boolean(code || imageDataUrl)],
+                [secIdentity, () => setSecIdentity((v) => !v), "الرمز والقسم والصورة", Boolean(code || category || imageDataUrl)],
                 [secPrices, () => setSecPrices((v) => !v), "أسعار إضافية (جملة/أدنى)", Boolean(wholesalePrice || minPrice)],
                 [secOpening, () => setSecOpening((v) => !v), "رصيد افتتاحي وحد الطلب", Boolean(Number(opening) > 0 || Number(reorder) > 0)],
                 [secShelf, () => setSecShelf((v) => !v), "الرف والدفعة والصلاحية", Boolean(shelfLocation || batchNo || expiryDate)],
@@ -346,10 +429,10 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                 <button key={label} type="button" onClick={toggle}
                   className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 font-bold transition ${
                     open
-                      ? "border-accent bg-accent text-accent-ink"
+                      ? "border-navy-800 bg-navy-800 text-white"
                       : hasData
                         ? "border-blue-mid bg-blue-soft text-blue-mid"
-                        : "border-line bg-slate-50 text-navy-800 hover:bg-surface-2"
+                        : "border-line bg-slate-50 text-navy-800 hover:bg-navy-50"
                   }`}>
                   {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                   {label}
@@ -359,8 +442,12 @@ export function InventoryManager({ mode }: { mode: Mode }) {
 
             {/* الأقسام الاختيارية القابلة للإخفاء */}
             {secIdentity && (
-              <div className="grid grid-cols-1 gap-3 rounded-lg border border-line bg-slate-50/70 p-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-line bg-slate-50/70 p-3 sm:grid-cols-3">
                 <Field label="رمز الصنف (تلقائي إذا ترك فارغاً)"><input value={code} onChange={(e) => setCode(e.target.value)} placeholder="مثال: P013" className={inputCls} /></Field>
+                <Field label="القسم / الفئة">
+                  <input value={category} onChange={(e) => setCategory(e.target.value)} list="mizan-item-cats" placeholder="مثال: مواد غذائية" className={inputCls} />
+                  <datalist id="mizan-item-cats">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+                </Field>
                 <Field label="صورة الصنف">
                   <div className="flex items-center gap-2">
                     <input ref={imgRef} type="file" accept="image/*" className="hidden" onChange={(e) => e.target.files?.[0] && readImageAsDataUrl(e.target.files[0], setImageDataUrl)} />
@@ -408,7 +495,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               <div className="rounded-lg border border-line bg-slate-50/70 p-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-navy-900">وحدات قياس إضافية (مثال: درزن = 12، كرتون = 24)</span>
-                  <Btn size="sm" variant="primary" onClick={() => setUnitModal({})}><Plus size={13} /> إضافة وحدة</Btn>
+                  <Btn size="sm" variant="primary" onClick={() => setUnitModal({ target: "add" })}><Plus size={13} /> إضافة وحدة</Btn>
                 </div>
                 {altUnits.length > 0 ? (
                   <div className="space-y-1.5">
@@ -424,8 +511,8 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                         </div>
                         <div className="flex items-center gap-1">
                           <button type="button" title={`تعديل وحدة ${u.name}`} aria-label={`تعديل وحدة ${u.name}`}
-                            onClick={() => setUnitModal({ initialUnit: u, editingIndex: idx })}
-                            className="grid h-7 w-7 place-items-center rounded border border-line text-navy-800 hover:bg-surface-2"><Edit3 size={13} /></button>
+                            onClick={() => setUnitModal({ target: "add", initialUnit: u, editingIndex: idx })}
+                            className="grid h-7 w-7 place-items-center rounded border border-line text-navy-800 hover:bg-navy-50"><Edit3 size={13} /></button>
                           <button type="button" title={`حذف وحدة ${u.name}`} aria-label={`حذف وحدة ${u.name}`}
                             onClick={() => setAltUnits((p) => p.filter((_, i) => i !== idx))}
                             className="grid h-7 w-7 place-items-center rounded border border-line text-bad hover:bg-bad-soft"><Trash2 size={13} /></button>
@@ -451,14 +538,11 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       <section className="overflow-hidden rounded-xl border border-line bg-white">
         <div className="space-y-2.5 border-b border-line p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-bold text-navy-900">{mode === "items" ? "بطاقات الأصناف" : "أرصدة المخزون حسب المستودع"} ({filtered.length})</h2>
-              <span className="text-[11px] text-muted">· اضغط مطولاً على أي صنف لتعديله</span>
-            </div>
+            <h2 className="font-bold text-navy-900">{mode === "items" ? "بطاقات الأصناف" : "أرصدة المخزون حسب المستودع"} ({filtered.length})</h2>
             <div className="flex w-full gap-1.5 sm:w-auto">
               <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="بحث بالاسم أو الرمز أو الباركود أو الرف…" className={`${inputCls} sm:w-72`} />
               <button type="button" title="مسح بالكاميرا للبحث" onClick={() => setShowScanner("search")}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-surface-2"><ScanBarcode size={16} /></button>
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line bg-white hover:bg-navy-50"><ScanBarcode size={16} /></button>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -470,24 +554,20 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               ["inactive", "مؤرشف / غير نشط"],
             ] as const).map(([k, label]) => (
               <button key={k} type="button" onClick={() => setItemFilter(k)}
-                className={`rounded-md border px-2.5 py-1 font-bold ${itemFilter === k ? "border-accent bg-accent text-accent-ink" : "border-line bg-white text-navy-800 hover:bg-surface-2"}`}>
+                className={`rounded-md border px-2.5 py-1 font-bold ${itemFilter === k ? "border-navy-800 bg-navy-800 text-white" : "border-line bg-white text-navy-800 hover:bg-navy-50"}`}>
                 {label}
               </button>
             ))}
             {categories.length > 0 && (
-              <select value={catFilter} onChange={(e) => setCatFilter(e.target.value)} aria-label="فلترة بالفئة" className="h-7 rounded-md border border-line bg-white px-2 text-xs font-bold text-navy-800">
-                <option value="">كل الفئات</option>
+              <select value={catFilter} onChange={(e) => setCatFilter(e.target.value)} className="h-7 rounded-md border border-line bg-white px-2 text-xs font-bold text-navy-800">
+                <option value="">كل الأقسام</option>
                 {categories.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             )}
-            <button type="button" onClick={() => setShowCatManager(true)}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2.5 text-xs font-bold text-navy-800 hover:bg-surface-2">
-              <Tags size={13} /> إدارة الفئات
-            </button>
           </div>
         </div>
 
-        <div className="hidden overflow-x-auto md:block">
+        <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-right text-sm">
             <thead className="bg-navy-50 text-xs text-navy-800">
               <tr>
@@ -502,22 +582,17 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               </tr>
             </thead>
             <tbody>
-              {visibleFiltered.map((item) => {
+              {filtered.map((item) => {
                 const meta = itemMeta[item.code] ?? {};
                 const total = balancesMap[item.code] ?? 0;
                 const loss = item.price < item.cost;
                 return (
-                  <LongPressTableRow
-                    key={item.code}
-                    title="اضغط مطولاً لتعديل الصنف"
-                    onLongPress={() => setEditing({ item: { ...item }, meta: { ...meta } })}
-                    className="border-t border-line hover:bg-surface-2/70"
-                  >
+                  <tr key={item.code} className="border-t border-line hover:bg-slate-50/70">
                     <td className="px-3 py-2.5">
                       <div className="flex items-center gap-2">
                         {meta.imageDataUrl && (
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={meta.imageDataUrl} alt={item.name} draggable={false} className="h-9 w-9 shrink-0 rounded border border-line object-cover" />
+                          <img src={meta.imageDataUrl} alt={item.name} className="h-9 w-9 shrink-0 rounded border border-line object-cover" />
                         )}
                         <div>
                           <div className="font-bold text-navy-900">{item.name}</div>
@@ -544,7 +619,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                     {mode === "items" ? (
                       <td className="px-3 py-2.5 text-xs">{meta.expiryDate ? fmtDate(meta.expiryDate) : "—"}</td>
                     ) : (
-                      activeWh.map((w) => <td key={w.id} className="num px-3 py-2.5 text-xs">{whBalancesMaps[w.id]?.get(item.code) ?? 0} {item.unit}</td>)
+                      activeWh.map((w) => <td key={w.id} className="num px-3 py-2.5 text-xs">{itemWarehouseBalance(entries, items, warehouses, item.code, w.id)} {item.unit}</td>)
                     )}
                     <td className="num px-3 py-2.5">
                       <Badge tone={total <= 0 ? "red" : total <= item.reorder ? "amber" : "green"}>{total} {item.unit}</Badge>
@@ -553,92 +628,80 @@ export function InventoryManager({ mode }: { mode: Mode }) {
                       <div className="flex items-center justify-center gap-1">
                         <button type="button" title="كارت حركة الصنف" onClick={() => { setMovementItem(item); setMovementWh(""); }}
                           className="grid h-8 w-8 place-items-center rounded border border-line text-blue-mid hover:bg-blue-soft"><History size={14} /></button>
-                        <button type="button" title="تعديل الصنف" onClick={() => setEditing({ item: { ...item }, meta: { ...meta } })}
-                          className="grid h-8 w-8 place-items-center rounded border border-line text-navy-800 hover:bg-surface-2"><Edit3 size={14} /></button>
+                        <button type="button" title="تعديل الصنف" onClick={() => setEditing({ item: { ...item }, meta: { ...meta, altUnits: [...getEffectiveAltUnits(item, meta)] } })}
+                          className="grid h-8 w-8 place-items-center rounded border border-line text-navy-800 hover:bg-navy-50"><Edit3 size={14} /></button>
                         <button type="button" title={item.active === false ? "إعادة تفعيل" : "تعطيل / أرشفة"} onClick={() => toggleActive(item)}
                           className="grid h-8 w-8 place-items-center rounded border border-line text-muted hover:bg-bad-soft hover:text-bad">
                           {item.active === false ? <RotateCcw size={14} /> : <Archive size={14} />}
                         </button>
                       </div>
                     </td>
-                  </LongPressTableRow>
+                  </tr>
                 );
               })}
               {filtered.length === 0 && <tr><td colSpan={8 + activeWh.length} className="p-8 text-center text-muted">لا توجد أصناف مطابقة للفلتر المحدد.</td></tr>}
             </tbody>
           </table>
         </div>
-
-        {/* Mobile Stacked Cards */}
-        <div className="divide-y divide-line md:hidden">
-          {visibleFiltered.map((item) => {
-            const meta = itemMeta[item.code] ?? {};
-            const total = balancesMap[item.code] ?? 0;
-            const loss = item.price < item.cost;
-            return (
-              <LongPressCard
-                key={item.code}
-                title="اضغط مطولاً لتعديل الصنف"
-                onLongPress={() => setEditing({ item: { ...item }, meta: { ...meta } })}
-                className="space-y-2 p-3.5 text-xs"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-bold text-navy-900">{item.name}</div>
-                    <div className="font-mono text-[11px] text-blue-mid" dir="ltr">{item.code}{item.barcode ? ` · ${item.barcode}` : ""}</div>
-                  </div>
-                  <Badge tone={total <= 0 ? "red" : total <= item.reorder ? "amber" : "green"}>{total} {item.unit}</Badge>
-                </div>
-                <div className="grid grid-cols-2 gap-2 rounded-lg bg-paper px-2.5 py-2 text-[11px]">
-                  <div><span className="text-muted">التكلفة:</span> <b className="num">{fmtMoney(item.cost, company.baseCurrency)}</b></div>
-                  <div><span className="text-muted">البيع:</span> <b className={`num ${loss ? "text-bad" : "text-navy-900"}`}>{fmtMoney(item.price, company.baseCurrency)}</b></div>
-                </div>
-                {mode === "inventory" && activeWh.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 text-[10.5px] text-muted">
-                    {activeWh.map((w) => (
-                      <span key={w.id} className="rounded bg-slate-100 px-2 py-0.5">{w.name}: <b className="num text-navy-900">{whBalancesMaps[w.id]?.get(item.code) ?? 0}</b></span>
-                    ))}
-                  </div>
-                )}
-                <div className="no-print flex items-center justify-end gap-1">
-                  <button type="button" title="كارت حركة" onClick={() => { setMovementItem(item); setMovementWh(""); }} className="rounded border border-line p-1.5 text-blue-mid"><History size={14} /></button>
-                  <button type="button" title="تعديل" onClick={() => setEditing({ item: { ...item }, meta: { ...meta } })} className="rounded border border-line p-1.5 text-navy-800"><Edit3 size={14} /></button>
-                  <button type="button" title="تفعيل/أرشفة" onClick={() => toggleActive(item)} className="rounded border border-line p-1.5 text-muted">{item.active === false ? <RotateCcw size={14} /> : <Archive size={14} />}</button>
-                </div>
-              </LongPressCard>
-            );
-          })}
-          {filtered.length === 0 && <div className="p-8 text-center text-xs text-muted">لا توجد أصناف مطابقة للفلتر المحدد.</div>}
-        </div>
-
-        {remainingCount > 0 && (
-          <div className="no-print flex items-center justify-center border-t border-line p-3">
-            <Btn
-              variant="outline"
-              size="sm"
-              onClick={() => setVisibleState({ key: invFilterKey, limit: visibleLimit + 100 })}
-            >
-              عرض المزيد ({remainingCount} متبقٍ)
-            </Btn>
-          </div>
-        )}
       </section>
 
-      {/* نافذة تعديل الصنف (مشتركة مع الكاشير) */}
+      {/* نافذة تعديل الصنف */}
       {editing && (
-        <EditItemModal
-          item={editing.item}
-          meta={editing.meta}
-          onClose={() => setEditing(null)}
-          onSaved={(_updated, _meta, allMeta) => setItemMeta(allMeta)}
-          onCategoriesChange={(next) => {
-            setCategoryCatalog(next);
-            if (!next.includes(category)) setCategory(next[0] ?? "عام");
-            if (catFilter && !next.includes(catFilter) && !items.some((it) => itemMeta[it.code]?.category === catFilter)) {
-              setCatFilter("");
-            }
-          }}
-        />
+        <Modal title={`تعديل الصنف: ${editing.item.code}`} size="md" onClose={() => setEditing(null)}
+          footer={<div className="ms-auto flex gap-2"><Btn onClick={() => setEditing(null)}>إلغاء</Btn><Btn variant="primary" onClick={saveEdit}>حفظ التعديلات</Btn></div>}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="اسم الصنف"><input value={editing.item.name} onChange={(e) => setEditing({ ...editing, item: { ...editing.item, name: e.target.value } })} className={inputCls} /></Field>
+            <Field label="الباركود">
+              <div className="flex gap-1">
+                <input value={editing.item.barcode} dir="ltr" onChange={(e) => setEditing({ ...editing, item: { ...editing.item, barcode: e.target.value } })} className={`${inputCls} num`} />
+                <button type="button" onClick={() => setEditing({ ...editing, item: { ...editing.item, barcode: generateBarcode(items.map((i) => i.barcode)) } })}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-line hover:bg-blue-soft"><Sparkles size={14} /></button>
+              </div>
+            </Field>
+            <Field label="القسم"><input value={editing.meta.category ?? ""} onChange={(e) => setEditing({ ...editing, meta: { ...editing.meta, category: e.target.value } })} className={inputCls} /></Field>
+            <Field label="الوحدة الأساسية">
+              <input value={editing.item.unit} list="mizan-unit-catalog" onChange={(e) => setEditing({ ...editing, item: { ...editing.item, unit: e.target.value } })} className={inputCls} />
+            </Field>
+            <Field label="سعر التكلفة"><input type="number" step="any" value={editing.item.cost} onChange={(e) => setEditing({ ...editing, item: { ...editing.item, cost: Number(e.target.value) || 0 } })} className={`${inputCls} num`} /></Field>
+            <Field label="سعر البيع"><input type="number" step="any" value={editing.item.price} onChange={(e) => setEditing({ ...editing, item: { ...editing.item, price: Number(e.target.value) || 0 } })} className={`${inputCls} num`} /></Field>
+            <Field label="سعر الجملة"><input type="number" step="any" value={editing.meta.wholesalePrice ?? ""} onChange={(e) => setEditing({ ...editing, meta: { ...editing.meta, wholesalePrice: e.target.value ? Number(e.target.value) : undefined } })} className={`${inputCls} num`} /></Field>
+            <Field label="حد إعادة الطلب"><input type="number" value={editing.item.reorder} onChange={(e) => setEditing({ ...editing, item: { ...editing.item, reorder: Number(e.target.value) || 0 } })} className={`${inputCls} num`} /></Field>
+            <Field label="موقع الرف"><input value={editing.meta.shelfLocation ?? ""} onChange={(e) => setEditing({ ...editing, meta: { ...editing.meta, shelfLocation: e.target.value } })} className={inputCls} /></Field>
+            <Field label="تاريخ الصلاحية"><input type="date" value={editing.meta.expiryDate ?? ""} onChange={(e) => setEditing({ ...editing, meta: { ...editing.meta, expiryDate: e.target.value } })} className={inputCls} /></Field>
+          </div>
+          <div className="mt-4 rounded-lg border border-line bg-slate-50/70 p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-navy-900">وحدات القياس الإضافية ({editing.meta.altUnits?.length ?? 0})</span>
+              <Btn size="sm" variant="primary" onClick={() => setUnitModal({ target: "edit" })}><Plus size={13} /> إضافة وحدة</Btn>
+            </div>
+            {(editing.meta.altUnits ?? []).length > 0 ? (
+              <div className="space-y-1.5">
+                {(editing.meta.altUnits ?? []).map((u, idx) => (
+                  <div key={`${u.name}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-white px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-extrabold text-navy-900">{u.name}</span>
+                      <Badge tone="blue">× {u.factor} {editing.item.unit}</Badge>
+                      <span className="num font-bold text-ok">{fmtMoney(u.price, company.baseCurrency)}</span>
+                      {u.barcode && <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10.5px] text-muted" dir="ltr">{u.barcode}</span>}
+                      {u.isDefaultSale && <Badge tone="green">بيع</Badge>}
+                      {u.isDefaultPurchase && <Badge tone="amber">شراء</Badge>}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button type="button" title={`تعديل وحدة ${u.name}`} aria-label={`تعديل وحدة ${u.name}`}
+                        onClick={() => setUnitModal({ target: "edit", initialUnit: u, editingIndex: idx })}
+                        className="grid h-7 w-7 place-items-center rounded border border-line text-navy-800 hover:bg-navy-50"><Edit3 size={13} /></button>
+                      <button type="button" title={`حذف وحدة ${u.name}`} aria-label={`حذف وحدة ${u.name}`}
+                        onClick={() => setEditing({ ...editing, meta: { ...editing.meta, altUnits: (editing.meta.altUnits ?? []).filter((_, i) => i !== idx) } })}
+                        className="grid h-7 w-7 place-items-center rounded border border-line text-bad hover:bg-bad-soft"><Trash2 size={13} /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-muted">اضغط «إضافة وحدة» لإضافة كرتون أو درزن عبر الفورم السريع.</p>
+            )}
+          </div>
+        </Modal>
       )}
 
       {/* نافذة كارت حركة الصنف */}
@@ -666,7 +729,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
               </thead>
               <tbody>
                 {movements.map((m, i) => (
-                  <tr key={`${m.entryNo}-${i}`} className="border-t border-line hover:bg-surface-2">
+                  <tr key={`${m.entryNo}-${i}`} className="border-t border-line hover:bg-slate-50">
                     <td className="num px-3 py-2">{m.date === "0000-00-00" ? "افتتاحي" : fmtDate(m.date)}</td>
                     <td className="num px-3 py-2">
                       {m.entryId ? <button onClick={() => openModal({ kind: "entry", id: m.entryId })} className="font-bold text-blue-mid hover:underline" dir="ltr">{m.entryNo}</button> : m.entryNo}
@@ -690,6 +753,7 @@ export function InventoryManager({ mode }: { mode: Mode }) {
           onClose={() => setShowScanner(null)}
           onDetected={(raw) => {
             if (showScanner === "add") setBarcode(raw);
+            else if (showScanner === "edit" && editing) setEditing({ ...editing, item: { ...editing.item, barcode: raw } });
             else setSearch(raw);
             setShowScanner(null);
             toast("success", "تم التقاط الباركود", raw);
@@ -702,11 +766,16 @@ export function InventoryManager({ mode }: { mode: Mode }) {
       )}
 
       {unitModal && (() => {
+        const isEdit = unitModal.target === "edit" && editing;
+        const currentUnits = isEdit ? (editing.meta.altUnits ?? []) : altUnits;
+        const curBaseUnit = isEdit ? editing.item.unit : unit;
+        const curBasePrice = isEdit ? Number(editing.item.price) || 0 : Number(price) || 0;
+        const curBaseCost = isEdit ? Number(editing.item.cost) || 0 : Number(cost) || 0;
         const otherBarcodes = items.flatMap((i) => [
           i.barcode,
-          ...getEffectiveAltUnits(i, itemMeta[i.code]).map((u) => u.barcode || ""),
+          ...(isEdit && i.code === editing.item.code ? [] : getEffectiveAltUnits(i, itemMeta[i.code]).map((u) => u.barcode || "")),
         ]).filter(Boolean);
-        if (barcode.trim()) otherBarcodes.push(barcode.trim());
+        if (!isEdit && barcode.trim()) otherBarcodes.push(barcode.trim());
 
         const applyUnitSave = (saved: AltUnit, idx?: number) => {
           const updateList = (list: AltUnit[]) => {
@@ -717,20 +786,24 @@ export function InventoryManager({ mode }: { mode: Mode }) {
             }));
             return idx !== undefined ? cleared.map((u, i) => (i === idx ? saved : u)) : [...cleared, saved];
           };
-          setAltUnits((prev) => updateList(prev));
-          toast("success", idx !== undefined ? "تم تحديث الوحدة" : "تمت إضافة الوحدة", `1 ${saved.name} = ${saved.factor} ${unit}`);
+          if (isEdit && editing) {
+            setEditing({ ...editing, meta: { ...editing.meta, altUnits: updateList(editing.meta.altUnits ?? []) } });
+          } else {
+            setAltUnits((prev) => updateList(prev));
+          }
+          toast("success", idx !== undefined ? "تم تحديث الوحدة" : "تمت إضافة الوحدة", `1 ${saved.name} = ${saved.factor} ${curBaseUnit}`);
         };
 
         return (
           <QuickUnitModal
             companyId={activeCompanyId}
-            baseUnit={unit}
-            basePrice={Number(price) || 0}
-            baseCost={Number(cost) || 0}
+            baseUnit={curBaseUnit}
+            basePrice={curBasePrice}
+            baseCost={curBaseCost}
             currencySymbol={CURRENCIES[company.baseCurrency].symbol}
             unitCatalog={unitCatalog}
             onCatalogChange={setUnitCatalog}
-            existingUnits={altUnits}
+            existingUnits={currentUnits}
             otherBarcodes={otherBarcodes}
             initialUnit={unitModal.initialUnit}
             editingIndex={unitModal.editingIndex}
@@ -739,23 +812,6 @@ export function InventoryManager({ mode }: { mode: Mode }) {
           />
         );
       })()}
-
-      {showCatManager && (
-        <CategoryManagerModal
-          companyId={activeCompanyId}
-          categories={categoryCatalog}
-          items={items}
-          itemMeta={itemMeta}
-          onChange={(next) => {
-            setCategoryCatalog(next);
-            if (!next.includes(category)) setCategory(next[0] ?? "عام");
-            if (catFilter && !next.includes(catFilter) && !items.some((it) => itemMeta[it.code]?.category === catFilter)) {
-              setCatFilter("");
-            }
-          }}
-          onClose={() => setShowCatManager(false)}
-        />
-      )}
     </div>
   );
 }
