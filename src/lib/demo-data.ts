@@ -55,6 +55,7 @@ export interface Account {
   role?: AccRole;
   cur?: CurCode;
   nature?: "dr" | "cr";
+  active?: boolean;
 }
 
 export const ACCOUNTS: Account[] = [
@@ -282,7 +283,7 @@ export interface FixedAsset {
   cost: number;
   salvageValue: number;
   usefulLifeMonths: number;
-  method: "straightLine";
+  method: "straightLine" | "decliningBalance";
   accumulatedOpening: number;
   depreciationHistory?: DepreciationHistoryItem[];
   location?: string;
@@ -353,6 +354,13 @@ export interface PosShift {
   expectedCash?: number;
   variance?: number;
   adjustmentEntryId?: string;
+  bankSales?: number;
+  cashIns?: number;
+  cashOuts?: number;
+  cashReturns?: number;
+  totalDiscount?: number;
+  note?: string;
+  movements?: { id: string; kind: "in" | "out"; reason: string; entryNo?: string; amount: number }[];
 }
 
 export interface BomComponent {
