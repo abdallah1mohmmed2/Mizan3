@@ -6,7 +6,9 @@ import { ALL_ITEMS } from "@/lib/nav";
 export const dynamicParams = false;
 
 export function generateStaticParams() {
-  return ALL_ITEMS.filter((i) => i.slug && !i.ready).map((i) => ({ module: i.slug }));
+  const params = ALL_ITEMS.filter((i) => i.slug && !i.ready).map((i) => ({ module: i.slug }));
+  // Next static export requires at least one generated path, even when every module is implemented.
+  return params.length ? params : [{ module: "__no-placeholder-modules__" }];
 }
 
 export default async function ModulePage({ params }: { params: Promise<{ module: string }> }) {
