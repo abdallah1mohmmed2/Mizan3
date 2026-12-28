@@ -412,3 +412,43 @@ export function validateSplitPayments(total: number, split: SplitPaymentInput): 
   if (credit > 0 && !split.partyId) return { ok: false, error: "اختر العميل للمبلغ الآجل." };
   return { ok: true };
 }
+
+export const DEFAULT_ITEM_CATEGORIES: string[] = [
+  "مواد غذائية", "مشروبات", "منظفات", "إلكترونيات", "ملابس", "أدوات منزلية", "عام",
+];
+
+export function loadCategoryCatalog(companyId: string): string[] {
+  const custom = readJson<string[]>(`mizan-item-categories:${companyId}`, []);
+  return Array.from(new Set([...DEFAULT_ITEM_CATEGORIES, ...custom.map((x) => x.trim()).filter(Boolean)]));
+}
+
+export function saveCategoryCatalog(companyId: string, categories: string[]): string[] {
+  const clean = Array.from(new Set(categories.map((x) => x.trim()).filter(Boolean)));
+  writeJson(`mizan-item-categories:${companyId}`, clean.filter((x) => !DEFAULT_ITEM_CATEGORIES.includes(x)));
+  return loadCategoryCatalog(companyId);
+}
+
+export function addCategoryToCatalog(companyId: string, name: string): string[] {
+  return saveCategoryCatalog(companyId, [...loadCategoryCatalog(companyId), name]);
+}
+
+export function removeCategoryFromCatalog(companyId: string, name: string): string[] {
+  return saveCategoryCatalog(companyId, loadCategoryCatalog(companyId).filter((x) => x !== name));
+}
+
+export function getAllowedCategoryOptions(categories: string[], selected?: string): string[] {
+  return Array.from(new Set([...categories, ...(selected?.trim() ? [selected.trim()] : [])]));
+}
+
+export function loadCategoryFunds(companyId: string): Record<string, string> {
+  return readJson<Record<string, string>>(`mizan-category-funds:${companyId}`, {});
+}
+
+export function saveCategoryFunds(companyId: string, funds: Record<string, string>): Record<string, string> {
+  writeJson(`mizan-category-funds:${companyId}`, funds);
+  return funds;
+}
+
+export function setCategoryFund(companyId: string, category: string, accountCode: string): Record<string, string> {
+  return saveCategoryFunds(companyId, { ...loadCategoryFunds(companyId), [category.trim()]: accountCode });
+}
