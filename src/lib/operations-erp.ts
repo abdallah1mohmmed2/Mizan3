@@ -116,7 +116,16 @@ export function hasActiveDepreciationForPeriod(asset: FixedAsset, entries: JEntr
 }
 
 export function calculateMonthlyDepreciation(asset: FixedAsset, entries: JEntry[], period: string): number {
-  if (!/^\\d{4}-\\d{2}$/.test(period)) return 0;
+  if (!/^\\d{4}-\\d{2}$/.test(period) || asset.status !== "active") return 0;
+  if (asset.method === "straightLine") {
+    const activeIds = new Set(posted(entries).filter((entry) => !entry.reversedBy).map((entry) => entry.id));
+    const priorPosted = (asset.depreciationHistory ?? [])
+      .filter((item) => item.period < period && activeIds.has(item.entryId))
+      .reduce((sum, item) => sum + item.amount, 0);
+    const remaining = round2(Math.max(0, asset.cost - asset.salvageValue - asset.accumulatedOpening - priorPosted));
+    const monthly = round2(Math.max(0, asset.cost - asset.salvageValue) / asset.usefulLifeMonths);
+    return round2(Math.min(monthly, remaining));
+  }
   return buildAssetDepreciationSchedule(asset, entries, asset.usefulLifeMonths)
     .find((row) => row.period === period)?.amount ?? 0;
 }
@@ -251,9 +260,16 @@ export function validatePayrollLines(lines: PayrollLine[]): string[] {
     errs.push("لا يوجد موظفون نشطون لإنشاء مسيّر الرواتب.");
     return errs;
   }
+  const employeeIds = new Set<string>();
   for (const line of lines) {
-    if (!Number.isFinite(line.net) || line.net < 0) {
-      errs.push(`صافي راتب الموظف «${line.name}» سالب أو غير صالح.`);
+    if (employeeIds.has(line.employeeId)) errs.push(`الموظف «${line.name}» مكرر في مسير الرواتب.`);
+    employeeIds.add(line.employeeId);
+    const expectedGross = round2(line.baseSalary + line.allowances + (line.overtime ?? 0) + (line.bonus ?? 0));
+    const expectedNet = round2(expectedGross - line.deductions);
+    if (![line.baseSalary, line.allowances, line.deductions, line.gross, line.net].every(Number.isFinite) ||
+        line.baseSalary < 0 || line.allowances < 0 || line.deductions < 0 ||
+        Math.abs(line.gross - expectedGross) >= 0.01 || Math.abs(line.net - expectedNet) >= 0.01 || line.net < 0) {
+      errs.push(`صافي راتب الموظف «${line.name}» أو تفاصيله الحسابية غير متطابقة أو غير صالحة.`);
     }
   }
   const totalNet = round2(lines.reduce((s, l) => s + l.net, 0));
