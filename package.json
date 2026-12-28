@@ -13,7 +13,7 @@
     "test:e2e": "node scripts/browser-smoke.mjs",
     "build:android": "BUILD_TARGET=android next build",
     "prepare:desktop": "node scripts/prepare-desktop.mjs",
-    "build:desktop": "npm run build && npm run prepare:desktop && electron-builder --win nsis zip --x64"
+    "build:desktop": "npm run build && npm run prepare:desktop && electron-builder --win nsis zip --x64 --publish never"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -25,6 +25,8 @@
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "@capacitor/core": "^7.4.3",
+    "@capacitor/android": "^7.4.3",
+    "@capacitor": "7.4.3",
     "@capacitor/android": "^7.4.3",
     "@zxing/browser": "^0.1.5",
     "capacitor-webview-print": "^7.0.0",
