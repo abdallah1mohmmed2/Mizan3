@@ -77,6 +77,7 @@ export function buildBatchStockOpeningEntry(input: {
   currency?: CurCode;
   counterAccount?: string;
   rows: StockOpeningRow[];
+  description?: string;
 }): BatchStockOpeningResult {
   if (!input.rows.length) return { ok: false, error: "أدخل صنفاً واحداً على الأقل." };
   if (!input.date || !input.warehouseId) return { ok: false, error: "التاريخ والمستودع مطلوبان." };
@@ -101,7 +102,7 @@ export function buildBatchStockOpeningEntry(input: {
   const counter = input.counterAccount ?? "3101";
   const entry: EntryInput = {
     date: input.date,
-    desc: "أرصدة افتتاحية للأصناف",
+    desc: input.description?.trim() || "أرصدة افتتاحية للأصناف",
     type: "opening",
     cur: input.currency ?? "YER",
     rate: 1,
