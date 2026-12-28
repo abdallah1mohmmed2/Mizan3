@@ -115,7 +115,8 @@ export function CategoryManagerModal({
     }
 
     if (toAdd.length > 0) {
-      const res = addAccountsBatch(toAdd);
+      for (const account of toAdd) {
+      const res = addAccount(account);
       if (!res.ok) {
         setErrors([res.error ?? "تعذر إنشاء الصناديق."]);
         return;
@@ -128,27 +129,20 @@ export function CategoryManagerModal({
   };
 
   const handleAdd = () => {
-    const res = addCategoryToCatalog(companyId, newName);
-    if (!res.ok) {
-      setErrors([res.error]);
-      return;
-    }
-    if (autoCreateFund) {
-      createAndLinkFundForCategory(res.added);
-    }
+    const cleanName = newName.trim();
+    if (!cleanName) { setErrors(["اسم الفئة مطلوب."]); return; }
+    const next = addCategoryToCatalog(companyId, cleanName);
+    if (next.length === categories.length) { setErrors(["الفئة موجودة مسبقاً أو الاسم غير صالح."]); return; }
+    if (autoCreateFund) createAndLinkFundForCategory(cleanName);
     setErrors([]);
     setNewName("");
-    onChange(res.list);
+    onChange(next);
   };
 
   const handleRemove = (cat: string) => {
-    const res = removeCategoryFromCatalog(companyId, cat);
-    if (!res.ok) {
-      setErrors([res.error]);
-      return;
-    }
+    const next = removeCategoryFromCatalog(companyId, cat);
     setErrors([]);
-    onChange(res.list);
+    onChange(next);
   };
 
   return (
