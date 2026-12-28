@@ -265,7 +265,7 @@ export function validatePayrollLines(lines: PayrollLine[]): string[] {
   for (const line of lines) {
     if (employeeIds.has(line.employeeId)) errs.push(`الموظف «${line.name}» مكرر في مسير الرواتب.`);
     employeeIds.add(line.employeeId);
-    const expectedGross = round2(line.baseSalary + line.allowances + (line.overtime ?? 0) + (line.bonus ?? 0));
+    const expectedGross = round2(line.baseSalary + line.allowances);
     const expectedNet = round2(expectedGross - line.deductions);
     if (![line.baseSalary, line.allowances, line.deductions, line.gross, line.net].every(Number.isFinite) ||
         line.baseSalary < 0 || line.allowances < 0 || line.deductions < 0 ||
