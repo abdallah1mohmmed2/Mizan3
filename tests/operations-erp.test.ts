@@ -57,19 +57,22 @@ test("declining-balance monthly posting catches up to salvage at the end of usef
   assert.equal(calculateMonthlyDepreciation(withHistory, entries, "2026-12"), schedule[11].amount);
 });
 
-
 test("payroll validation rejects duplicate employees and inconsistent line arithmetic", async () => {
   const { validatePayrollLines } = await import("../src/lib/operations-erp");
   const validLine = {
-    employeeId: "EMP-1", code: "E1", name: "موظف",
-    baseSalary: 1000, allowances: 100, overtime: 50, bonus: 0,
-    gross: 1150, deductions: 150, absenceDeduction: 50, advanceDeduction: 100, net: 1000,
+    employeeId: "EMP-1",
+    code: "E1",
+    name: "موظف",
+    baseSalary: 1000,
+    allowances: 100,
+    gross: 1100,
+    deductions: 100,
+    net: 1000,
   };
   assert.deepEqual(validatePayrollLines([validLine]), []);
   assert.ok(validatePayrollLines([validLine, validLine]).some((message) => message.includes("مكرر")));
   assert.ok(validatePayrollLines([{ ...validLine, net: 900 }]).some((message) => message.includes("صافي")));
 });
-
 
 test("cost-center parent rollups include all descendant balances without changing child rows", () => {
   const centers = [
@@ -86,7 +89,6 @@ test("cost-center parent rollups include all descendant balances without changin
   assert.equal(rolled.find((row) => row.id === "P")?.childrenCount, 1);
   assert.equal(rolled.find((row) => row.id === "C")?.rolledRevenue, 30);
 });
-
 
 test("depreciation schedule fills a missed month without using later posted depreciation", () => {
   const asset = decliningAsset();
