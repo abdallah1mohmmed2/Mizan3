@@ -116,7 +116,7 @@ export function hasActiveDepreciationForPeriod(asset: FixedAsset, entries: JEntr
 }
 
 export function calculateMonthlyDepreciation(asset: FixedAsset, entries: JEntry[], period: string): number {
-  if (!/^\\d{4}-\\d{2}$/.test(period) || asset.status !== "active") return 0;
+  if (!/^\d{4}-\d{2}$/.test(period) || asset.status !== "active") return 0;
   if (asset.method === "straightLine") {
     const activeIds = new Set(posted(entries).filter((entry) => !entry.reversedBy).map((entry) => entry.id));
     const priorPosted = (asset.depreciationHistory ?? [])
