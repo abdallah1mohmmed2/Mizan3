@@ -34,7 +34,7 @@ export function CategoryManagerModal({
   onChange: (next: string[]) => void;
   onClose: () => void;
 }) {
-  const { accounts, company, addAccountsBatch, toast } = useApp();
+  const { accounts, company, addAccount, toast } = useApp();
   const [newName, setNewName] = useState("");
   const [autoCreateFund, setAutoCreateFund] = useState(true);
   const [fundMap, setFundMap] = useState<Record<string, string>>(() => loadCategoryFunds(companyId));
@@ -66,18 +66,16 @@ export function CategoryManagerModal({
     }
     const code = nextCashAccountCode(accounts);
     const name = defaultFundName(cat);
-    const res = addAccountsBatch([
-      {
-        code,
-        name,
-        type: "asset",
-        parent: "11",
-        leaf: true,
-        role: "cash",
-        cur: company.baseCurrency,
-        active: true,
-      },
-    ]);
+    const res = addAccount({
+      code,
+      name,
+      type: "asset",
+      parent: "11",
+      leaf: true,
+      role: "cash",
+      cur: company.baseCurrency,
+      active: true,
+    });
     if (!res.ok) {
       setErrors([res.error ?? "تعذر إنشاء صندوق للفئة."]);
       return;
