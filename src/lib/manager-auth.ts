@@ -44,3 +44,44 @@ export async function verifyManagerPassword(password: string): Promise<boolean> 
   for (let i = 0; i < actual.length; i++) mismatch |= actual[i] ^ expected[i];
   return mismatch === 0;
 }
+
+
+/** Legacy-compatible local PIN hash API retained for existing device credentials. */
+export async function hashLocalPin(pin: string): Promise<string> {
+  if (!/^\\d{4,12}$/.test(pin)) throw new Error("رمز المدير يجب أن يتكون من 4 إلى 12 رقماً.");
+  if (!globalThis.crypto?.subtle) throw new Error("التشفير الآمن غير مدعوم في هذا الجهاز.");
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", encoder.encode(`mizan-pin:${pin}`), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: ITERATIONS }, key, 256);
+  return `PBKDF2-SHA256$${ITERATIONS}$${toBase64(salt)}$${toBase64(new Uint8Array(bits))}`;
+}
+
+export async function verifyLocalPin(pin: string, stored: string): Promise<boolean> {
+  if (!pin || !stored || !globalThis.crypto?.subtle) return false;
+  try {
+    if (stored.startsWith("PBKDF2-SHA256$")) {
+      const parts = stored.split("$");
+      if (parts.length !== 4 || Number(parts[1]) !== ITERATIONS) return false;
+      const salt = fromBase64(parts[2]);
+      const expected = fromBase64(parts[3]);
+      const key = await crypto.subtle.importKey("raw", encoder.encode(`mizan-pin:${pin}`), "PBKDF2", false, ["deriveBits"]);
+      const actual = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: Number(parts[1]) }, key, 256));
+      return actual.length === expected.length && actual.every((byte, i) => byte === expected[i]);
+    }
+    if (stored.startsWith("PBKDF2-SHA256") && stored.length > 70) {
+      const packed = stored.slice("PBKDF2-SHA256".length);
+      const iterationsText = packed.slice(0, 6);
+      const salt = fromBase64(packed.slice(6, 30));
+      const expected = fromBase64(packed.slice(30));
+      const iterations = Number(iterationsText);
+      if (!Number.isInteger(iterations) || iterations < 100_000) return false;
+      const key = await crypto.subtle.importKey("raw", encoder.encode(`mizan-pin:${pin}`), "PBKDF2", false, ["deriveBits"]);
+      const actual = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256));
+      return actual.length === expected.length && actual.every((byte, i) => byte === expected[i]);
+    }
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`mizan-pin:${pin}`)));
+    return toBase64(digest) === stored;
+  } catch {
+    return false;
+  }
+}
