@@ -116,17 +116,9 @@ export function hasActiveDepreciationForPeriod(asset: FixedAsset, entries: JEntr
 }
 
 export function calculateMonthlyDepreciation(asset: FixedAsset, entries: JEntry[], period: string): number {
-  if (asset.status !== "active") return 0;
-  if (!/^\d{4}-\d{2}$/.test(period)) return 0;
-  if (period < asset.purchaseDate.slice(0, 7)) return 0;
-  if (hasActiveDepreciationForPeriod(asset, entries, period)) return 0;
-  const depreciable = round2(asset.cost - asset.salvageValue);
-  if (depreciable <= 0 || asset.usefulLifeMonths <= 0) return 0;
-  const accumulated = assetAccumulatedDepreciation(asset, entries);
-  const remaining = round2(depreciable - accumulated);
-  if (remaining <= 0.005) return 0;
-  const monthly = round2(depreciable / asset.usefulLifeMonths);
-  return round2(Math.min(monthly, remaining));
+  if (!/^\\d{4}-\\d{2}$/.test(period)) return 0;
+  return buildAssetDepreciationSchedule(asset, entries, asset.usefulLifeMonths)
+    .find((row) => row.period === period)?.amount ?? 0;
 }
 
 export interface DepreciationPlanItem {
@@ -305,4 +297,99 @@ export function buildPayrollPaymentLines(totalNet: number, cashAccount: string, 
     { acc: "2102", dr: amount, cr: 0, memo: `سداد رواتب شهر ${period}` },
     { acc: cashAccount, dr: 0, cr: amount, memo: `صرف رواتب شهر ${period}` },
   ];
+}
+
+
+export interface AssetDepreciationScheduleRow {
+  period: string;
+  amount: number;
+  nbv: number;
+}
+
+/** Builds the monthly depreciation plan, switching declining-balance assets to remaining-life straight line when higher. */
+export function buildAssetDepreciationSchedule(
+  asset: FixedAsset,
+  entries: JEntry[],
+  months = asset.usefulLifeMonths,
+): AssetDepreciationScheduleRow[] {
+  if (asset.status !== "active" || asset.usefulLifeMonths <= 0 || months <= 0) return [];
+  const activeIds = new Set(posted(entries).filter((entry) => !entry.reversedBy).map((entry) => entry.id));
+  const history = new Map((asset.depreciationHistory ?? [])
+    .filter((item) => activeIds.has(item.entryId))
+    .map((item) => [item.period, item.amount]));
+  const start = asset.purchaseDate.slice(0, 7);
+  const [startYear, startMonth] = start.split("-").map(Number);
+  const result: AssetDepreciationScheduleRow[] = [];
+  let accumulated = round2(asset.accumulatedOpening);
+  const depreciable = round2(Math.max(0, asset.cost - asset.salvageValue));
+  const limit = Math.min(months, asset.usefulLifeMonths);
+
+  for (let index = 0; index < limit; index++) {
+    const date = new Date(Date.UTC(startYear, startMonth - 1 + index, 1));
+    const period = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+    const remainingLife = asset.usefulLifeMonths - index;
+    const remainingValue = round2(Math.max(0, depreciable - accumulated));
+    if (remainingValue <= 0.005) break;
+
+    const postedAmount = history.get(period);
+    if (postedAmount !== undefined) {
+      accumulated = round2(accumulated + postedAmount);
+      continue;
+    }
+
+    const straightLine = remainingLife > 0 ? remainingValue / remainingLife : remainingValue;
+    const declining = asset.method === "decliningBalance" && remainingLife > 0
+      ? Math.max(0, asset.cost - accumulated) * (2 / asset.usefulLifeMonths)
+      : straightLine;
+    const amount = round2(Math.min(remainingValue, Math.max(straightLine, declining)));
+    accumulated = round2(accumulated + amount);
+    result.push({ period, amount, nbv: round2(Math.max(asset.salvageValue, asset.cost - accumulated)) });
+  }
+  return result;
+}
+
+export interface CostCenterRollupRow extends CostCenterReportRow {
+  rolledRevenue: number;
+  rolledExpenses: number;
+  rolledNetProfit: number;
+  childrenCount: number;
+}
+
+export function buildCostCenterRollup(
+  centers: CostCenter[],
+  rows: CostCenterReportRow[],
+): CostCenterRollupRow[] {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const children = new Map<string, CostCenter[]>();
+  for (const center of centers) {
+    if (!center.parent) continue;
+    const list = children.get(center.parent) ?? [];
+    list.push(center);
+    children.set(center.parent, list);
+  }
+  const collect = (id: string, visited: Set<string>): { revenue: number; expenses: number; count: number } => {
+    if (visited.has(id)) return { revenue: 0, expenses: 0, count: 0 };
+    const nextVisited = new Set(visited).add(id);
+    const own = byId.get(id);
+    let revenue = own?.revenue ?? 0;
+    let expenses = own?.expenses ?? 0;
+    let count = 0;
+    for (const child of children.get(id) ?? []) {
+      const nested = collect(child.id, nextVisited);
+      revenue = round2(revenue + nested.revenue);
+      expenses = round2(expenses + nested.expenses);
+      count += 1 + nested.count;
+    }
+    return { revenue, expenses, count };
+  };
+  return rows.map((row) => {
+    const total = collect(row.id, new Set());
+    return {
+      ...row,
+      rolledRevenue: total.revenue,
+      rolledExpenses: total.expenses,
+      rolledNetProfit: round2(total.revenue - total.expenses),
+      childrenCount: total.count,
+    };
+  });
 }
