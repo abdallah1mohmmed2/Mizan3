@@ -122,6 +122,7 @@ export function CategoryManagerModal({
         return;
       }
     }
+    }
     saveCategoryFunds(companyId, nextMap);
     setFundMap(nextMap);
     setErrors([]);
