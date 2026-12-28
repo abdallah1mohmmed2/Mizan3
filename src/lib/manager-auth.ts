@@ -48,7 +48,7 @@ export async function verifyManagerPassword(password: string): Promise<boolean> 
 
 /** Legacy-compatible local PIN hash API retained for existing device credentials. */
 export async function hashLocalPin(pin: string): Promise<string> {
-  if (!/^\\d{4,12}$/.test(pin)) throw new Error("رمز المدير يجب أن يتكون من 4 إلى 12 رقماً.");
+  if (!/^\d{4,12}$/.test(pin)) throw new Error("رمز المدير يجب أن يتكون من 4 إلى 12 رقماً.");
   if (!globalThis.crypto?.subtle) throw new Error("التشفير الآمن غير مدعوم في هذا الجهاز.");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const key = await crypto.subtle.importKey("raw", encoder.encode(`mizan-pin:${pin}`), "PBKDF2", false, ["deriveBits"]);
